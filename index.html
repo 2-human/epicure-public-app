@@ -47,6 +47,19 @@
   ul.ing li .q{color:var(--muted);white-space:nowrap}
   ol.steps{margin:0;padding-left:20px}
   ol.steps li{padding:0 0 14px;line-height:1.55;font-size:15px}
+  .meta .view{margin-left:auto;display:flex;gap:4px}
+  .meta .view button{background:none;border:1px solid var(--line);color:var(--muted);
+    border-radius:14px;padding:2px 10px;font-size:12px;cursor:pointer}
+  .meta .view button.on{background:var(--accent-soft);border-color:var(--accent);color:var(--ink)}
+  .tablewrap{overflow-x:auto}
+  table.trn{border-collapse:collapse;font-size:14px;min-width:100%}
+  table.trn td{border:1.5px solid var(--accent);padding:6px 9px;vertical-align:middle;line-height:1.35}
+  table.trn td.ti{min-width:170px}
+  table.trn td.ti .tq{color:var(--muted);white-space:nowrap}
+  table.trn td.tb{text-align:center;background:var(--accent-soft)}
+  table.trn td.ts{text-align:center;min-width:64px;max-width:110px}
+  .tablenote{font-size:12px;color:var(--muted);margin-top:8px}
+  .tablenote a{color:inherit}
   .pairing{margin-top:30px;background:var(--accent-soft);border-radius:12px;
     padding:16px 18px;font-size:14px;line-height:1.5}
   .pairing h4{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent)}
@@ -128,6 +141,7 @@
 
 <script type="module">
 import { loadRecipeModel } from "./epicure.js";
+import { tableHTML } from "./trn.js";
 
 // The page is static (GitHub Pages); only the recipe writing needs the server, which holds the
 // key and the limits. Local runs talk to the local server (api/app.py on port 5050).
@@ -156,28 +170,45 @@ function addMsg(role, text){
   return d;
 }
 
+// The recipe comes from a model: escape everything that goes into the page.
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
+// Which view the reader last chose: the written method, or the recipe table.
+let view = localStorage.getItem("epicure-view") || "table";
+
 function renderRecipe(r, brief){
   $("#empty").style.display = "none";
   const el = $("#recipe"); el.style.display = "block";
   const ing = (r.ingredients||[]).map(i =>
-    `<li><span>${i.item||i}</span><span class="q">${i.quantity||""}</span></li>`).join("");
-  const steps = (r.steps||[]).map(s => `<li>${s}</li>`).join("");
+    `<li><span>${esc(i.item??i)}</span><span class="q">${esc(i.quantity)}</span></li>`).join("");
+  const steps = (r.steps||[]).map(s => `<li>${esc(s)}</li>`).join("");
   const chips = (brief && brief.candidates||[]).slice(0,8).map(c =>
-    `<span class="c">${c.name.replace(/_/g," ")} <small>${c.score}</small></span>`).join("");
+    `<span class="c">${esc(c.name.replace(/_/g," "))} <small>${esc(c.score)}</small></span>`).join("");
+  const table = tableHTML(r.ingredients, r.table);   // null when the model's table isn't a clean tree
+  const shown = table ? view : "steps";
+  const toggle = table ? `<span class="view">
+      <button data-view="table" class="${shown==="table"?"on":""}">Table</button>
+      <button data-view="steps" class="${shown==="steps"?"on":""}">Steps</button></span>` : "";
   el.innerHTML = `
-    <h2>${r.title||"Recipe"}</h2>
-    <p class="desc">${r.description||""}</p>
-    <div class="meta"><span>Serves <b>${r.servings??"-"}</b></span><span>Time <b>${r.time||"-"}</b></span></div>
+    <h2>${esc(r.title||"Recipe")}</h2>
+    <p class="desc">${esc(r.description)}</p>
+    <div class="meta"><span>Serves <b>${esc(r.servings??"-")}</b></span><span>Time <b>${esc(r.time||"-")}</b></span>${toggle}</div>
+    ${shown==="table" ? `
+    <div class="tablewrap">${table}</div>
+    <p class="tablenote">Read left to right: each step joins the rows it spans.
+      Layout after Michael Chu's <a href="https://www.cookingforengineers.com/">Cooking for Engineers</a> tables.</p>` : `
     <div class="cols">
       <div><h3>Ingredients</h3><ul class="ing">${ing}</ul></div>
       <div><h3>Method</h3><ol class="steps">${steps}</ol></div>
-    </div>
+    </div>`}
     <div class="pairing">
       <h4>Why these pairings &middot; epicure-cooc</h4>
-      <div>${r.pairing_notes||""}</div>
+      <div>${esc(r.pairing_notes)}</div>
       <div class="chips">${chips}</div>
     </div>`;
-  $("#main").scrollTop = 0;
+  el.querySelectorAll(".view button").forEach(b => b.onclick = () => {
+    view = b.dataset.view; localStorage.setItem("epicure-view", view);
+    renderRecipe(r, brief);
+  });
 }
 
 async function send(text){
@@ -205,7 +236,7 @@ async function send(text){
       setSheet(false);
     } else {
       currentRecipe = data.recipe;
-      renderRecipe(data.recipe, data.brief);
+      renderRecipe(data.recipe, data.brief); $("#main").scrollTop = 0;
       const reply = data.assistant_message || "Done.";
       addMsg("bot", reply);
       messages.push({role:"assistant", content:reply});
