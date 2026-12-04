@@ -49,14 +49,22 @@
   ol.steps li{padding:0 0 14px;line-height:1.55;font-size:15px}
   .atglance{margin-top:34px}
   .atglance h3{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent);margin:0 0 14px}
-  .tablewrap{overflow-x:auto}
-  table.trn{border-collapse:collapse;font-size:14px;min-width:100%}
-  table.trn td{border:1.5px solid var(--accent);padding:6px 9px;vertical-align:middle;line-height:1.35}
-  table.trn td.ti{min-width:170px}
+  /* Wide tables scroll sideways inside .tablewrap; the ingredient column stays put (sticky), so
+     the reader always sees what each row is. Borders are drawn per cell (separate, not
+     collapsed) so the frozen column keeps its own borders while the rest slides under it. */
+  .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table.trn{border-collapse:separate;border-spacing:0;font-size:14px;min-width:100%;
+    border-top:1.5px solid var(--accent)}
+  table.trn td{border-right:1.5px solid var(--accent);border-bottom:1.5px solid var(--accent);
+    padding:6px 9px;vertical-align:middle;line-height:1.35}
+  table.trn td.ti{min-width:170px;position:sticky;left:0;z-index:1;background:var(--bg);
+    border-left:1.5px solid var(--accent)}
   table.trn td.ti .tq{color:var(--muted);white-space:nowrap}
-  table.trn td.tb{text-align:center;background:var(--accent-soft)}
-  table.trn td.ts{text-align:center;min-width:72px;max-width:120px}
+  table.trn td.tb{background:var(--accent-soft);border-left:1.5px solid var(--accent);text-align:left}
+  table.trn td.tb span{position:sticky;left:9px}
+  table.trn td.ts{text-align:center;min-width:72px;max-width:120px;hyphens:auto}
   table.trn td.ts .th{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+  .tablewrap.scrolled table.trn td.ti{box-shadow:4px 0 6px -3px rgba(60,40,20,.25)}
   .tablenote{font-size:12px;color:var(--muted);margin-top:8px}
   .tablenote a{color:inherit}
   .pairing{margin-top:30px;background:var(--accent-soft);border-radius:12px;
@@ -106,6 +114,15 @@
     .side header{padding:6px 20px 12px}
     .composer{padding-bottom:calc(14px + env(safe-area-inset-bottom))}
     .composer textarea{font-size:16px}
+    /* Phones: run the table to the screen edge and shrink it so more steps fit per screen. */
+    .tablewrap{margin-right:-20px}
+    table.trn{font-size:12.5px}
+    table.trn td{padding:4px 6px;line-height:1.3}
+    table.trn td.ti{min-width:124px;width:36vw;max-width:150px}
+    table.trn td.ti .tq{white-space:normal}
+    table.trn td.tb span{left:6px}
+    table.trn td.ts{min-width:58px;max-width:86px}
+    table.trn td.ts .th{font-size:10.5px;margin-top:2px}
   }
 </style>
 </head>
@@ -141,8 +158,8 @@
 <script type="module">
 // GitHub Pages lets browsers keep files for 10 minutes. Bump ?v= whenever epicure.js or trn.js
 // changes, so a fresh page never runs with an old copy of either.
-import { loadRecipeModel } from "./epicure.js?v=3";
-import { tableHTML } from "./trn.js?v=3";
+import { loadRecipeModel } from "./epicure.js?v=4";
+import { tableHTML } from "./trn.js?v=4";
 
 // The page is static (GitHub Pages); only the recipe writing needs the server, which holds the
 // key and the limits. Local runs talk to the local server (api/app.py on port 5050).
@@ -202,6 +219,9 @@ function renderRecipe(r, brief){
       <div>${esc(r.pairing_notes)}</div>
       <div class="chips">${chips}</div>
     </div>`;
+  // Shadow on the frozen ingredient column once the table has been scrolled sideways.
+  const wrap = el.querySelector(".tablewrap");
+  if (wrap) wrap.onscroll = () => wrap.classList.toggle("scrolled", wrap.scrollLeft > 0);
 }
 
 async function send(text){

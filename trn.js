@@ -95,7 +95,7 @@ export function tableHTML(ingredients, steps) {
       : `<td class="ti">${item}, <span class="tq">${q}</span></td>`;
   };
   const out = [];
-  for (const b of t.before) out.push(`<tr><td class="tb" colspan="${t.cols}">${esc(b)}</td></tr>`);
+  for (const b of t.before) out.push(`<tr><td class="tb" colspan="${t.cols}"><span>${esc(b)}</span></td></tr>`);
   for (const r of t.rows) {
     out.push("<tr>" + r.map(c =>
       c.kind === "ing" ? ingCell(c.ing)
