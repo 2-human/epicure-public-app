@@ -20,6 +20,7 @@ export const WINE_STYLES = [
   S("Cava", "sparkling", "Macabeo, Xarel·lo", 2, 0, 3, 0, ["lemon", "apple", "almond"]),
   S("Prosecco", "sparkling", "Glera", 1, 1, 3, 0, ["pear", "apple", "melon"]),
   S("Moscato d'Asti", "sparkling", "Moscato", 1, 3, 2, 0, ["peach", "apricot", "orange"]),
+  S("Brachetto d'Acqui", "sparkling", "Brachetto", 1, 3, 2, 0, ["strawberry", "raspberry", "cherry"]),
   S("Lambrusco (dry)", "sparkling", "Lambrusco", 2, 1, 3, 1, ["cherry", "strawberry", "plum"]),
   S("Sauvignon Blanc", "white", "Loire, Marlborough", 1, 0, 4, 0, ["grapefruit", "lime", "bell_pepper"]),
   S("Pinot Grigio", "white", "Veneto, Alto Adige", 1, 0, 3, 0, ["lemon", "pear", "almond"]),
@@ -81,6 +82,9 @@ function ruledOut(w, d, weightGap) {
   if (w.sweet < d.sweet - 1) return "less sweet than the dish";    // the wine turns sour
   if (w.sweet > d.sweet + 2 && !(d.salt >= 3 && d.fat >= 3)) return "too sweet for the dish";
   if (w.acid < d.acid - 1) return "less acidic than the dish";     // the wine tastes flat
+  // No slack for a sharp dessert (lemon tart, berries): the classic dessert rule is a wine both
+  // sweeter and at least as sharp, or the fruit makes it taste flat and heavy.
+  if (d.sweet >= 3 && d.acid >= 3 && w.acid < d.acid) return "flat beside a sharp dessert";
   if (Math.abs(w.weight - d.weight) > weightGap) return "wrong weight";
   if (d.bitter >= 2 && w.bitter >= 2) return "bitter on bitter";
   if (d.piquant >= 2 && w.bitter >= 2) return "tannin fans the chilli";
@@ -103,19 +107,22 @@ function scoreWines(profile, sim) {
   const dishAromas = d.aromas.map(key);
   // How well the wine's aromas fit the dish: half the closest single pair, half how well the
   // wine covers each of the dish's flavours (so one shared word can't carry a wrong wine).
-  // Returns [score, wineAroma, dishAroma] for the closest pair.
+  // Aromas come strongest first, and the lead flavours count more: a caramel drizzle on a
+  // strawberry shortcake must not pick a caramel-scented wine over a fruity one.
+  // Returns [score, wineAroma, dishAroma, pair] for the closest pair.
+  const rank = i => [1, 0.8][i] ?? 0.6;
   const echo = w => {
-    let best = [0, "", ""], cover = 0;
-    for (const da of dishAromas) {
+    let best = [0, "", "", 0], cover = 0, total = 0;
+    dishAromas.forEach((da, i) => {
       let top = 0;
       for (const wa of w.aromas) {
         const s = wa === da || wa === da.replace(/s$/, "") ? 1 : sim ? (sim(wa, da) ?? 0) : 0;
         top = Math.max(top, s);
-        if (s > best[0]) best = [s, wa, da];
+        if (s * rank(i) > best[0]) best = [s * rank(i), wa, da, s];
       }
-      cover += top;
-    }
-    return [0.5 * best[0] + 0.5 * cover / Math.max(1, dishAromas.length), best[1], best[2], best[0]];
+      cover += rank(i) * top; total += rank(i);
+    });
+    return [0.5 * best[0] + 0.5 * cover / Math.max(1, total), best[1], best[2], best[3]];
   };
 
   let pool = [];
