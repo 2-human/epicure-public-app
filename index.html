@@ -95,6 +95,20 @@
     padding:6px 12px;border-radius:16px;font-size:13px;cursor:pointer}
   .course .cook:hover{background:var(--accent-soft);border-color:var(--accent)}
   .course .cook:disabled{opacity:.5;cursor:default}
+  .course .cook.failed{border-color:#d9a093;color:#9b2c20}
+  .cookall{background:var(--accent);color:#fff;border:0;border-radius:18px;padding:9px 18px;font:inherit;
+    font-weight:600;cursor:pointer;margin:0 10px 6px 0}
+  .cookall:disabled{opacity:.5;cursor:default}
+  .cooknote{font-size:13px;color:var(--muted)}
+  .mealplan{margin-top:26px;border-top:1px solid var(--line);padding-top:18px}
+  .mealplan h3{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent);margin:0 0 10px}
+  .mealplan h4{font-size:14px;margin:18px 0 6px}
+  .mealplan p{font-size:14px;line-height:1.5;margin:0 0 8px}
+  .mealplan ol,.mealplan ul{margin:0;padding-left:20px;font-size:14px;line-height:1.6}
+  .mealplan .when{font-weight:600}
+  .mealplan .who{color:var(--muted);font-size:12px}
+  .mealplan ul.shop li .q{color:var(--muted)}
+  .ing .from{color:var(--muted);font-size:12px}
   .pairing{margin-top:30px;background:var(--accent-soft);border-radius:12px;
     padding:16px 18px;font-size:14px;line-height:1.5}
   .pairing h4{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent)}
@@ -196,6 +210,7 @@
 import { loadRecipeModel } from "./epicure.js?v=5";
 import { tableHTML } from "./trn.js?v=4";
 import { pairWines, planPours } from "./wine.js?v=4";
+import { ensureIds, dishIndex, whenLabel, timelineRows, shoppingList, sharedComponents } from "./meal.js?v=1";
 
 // The page is static (GitHub Pages); only the recipe writing needs the server, which holds the
 // key and the limits. Local runs talk to the local server (api/app.py on port 5050).
@@ -214,11 +229,15 @@ const chat = [];                              // {role, content, ask?}
 let view = null;                              // "recipe" | "menu" | null
 let currentRecipe = null, currentMenu = null, menuBrief = null;
 let drinks = {pours: [], byCourse: []};       // the current menu's pours
-const dishRecipes = new Map();                // dish title -> {recipe, brief}; survives menu edits
+const dishRecipes = new Map();                // dish id -> {title, recipe, brief}; survives menu edits
+let meal = null;                              // a cooked meal: {plan, token, status: Map id -> writing|ready|failed, running}
+// A dish's recipe, if one was written for the dish as it is now (an edit may change the title).
+const recipeOf = d => { const e = dishRecipes.get(d.id); return e && e.title === d.title ? e : null; };
 let openDish = null;                          // {ci, di} of the dish whose recipe is shown
 
 // Menus from an older API had flat courses ({title, description, ...}); treat each as one dish.
-const normaliseMenu = m => ({...m, courses: (m.courses || []).map(c => Array.isArray(c.dishes) ? c
+// Every dish gets an id (the API sets them; older menus get them here).
+const normaliseMenu = m => ensureIds({...m, courses: (m.courses || []).map(c => Array.isArray(c.dishes) ? c
   : {...c, dishes: [{role: "centre", title: c.title, description: c.description, main_ingredients: c.main_ingredients}]})});
 
 
@@ -268,8 +287,9 @@ function showPane(html){
 function renderRecipe(r, brief, model){
   view = "recipe";
   const fromMenu = openDish !== null && currentMenu;
+  const made = currentMenu ? dishIndex(currentMenu) : new Map();   // "from": made in another dish of the meal
   const ing = (r.ingredients||[]).map(i =>
-    `<li><span>${esc(i.item??i)}</span><span class="q">${esc(i.quantity)}</span></li>`).join("");
+    `<li><span>${esc(i.item??i)}${i.from && made.has(i.from) ? ` <span class="from">(from the ${esc(made.get(i.from).dish.title)})</span>` : ""}</span><span class="q">${esc(i.quantity)}</span></li>`).join("");
   const steps = (r.steps||[]).map(s => `<li>${esc(s && s.text != null ? s.text : s)}</li>`).join("");
   const table = tableHTML(r.ingredients, r.steps);   // null when the steps aren't a clean tree
   // From a menu, the course keeps the wine chosen for the whole meal; on its own, pick for the dish.
@@ -324,7 +344,7 @@ function renderMenu(){
       <div class="dish">
         <h4>${d.role && d.role !== "centre" ? `<span class="drole">${esc(d.role)}</span> ` : ""}${esc(d.title)}</h4>
         <p>${esc(d.description)}</p>
-        <button class="cook" data-ci="${ci}" data-di="${di}">${dishRecipes.has(d.title) ? "Open the recipe" : "Write the recipe"}</button>
+        ${cookButton(d, ci, di)}
       </div>`).join("")}
       ${drinkLine(ci)}
     </article>`).join("");
@@ -335,6 +355,8 @@ function renderMenu(){
     <p class="desc">${esc(m.description)}</p>
     <div class="meta"><span>Serves <b>${esc(m.servings??"-")}</b></span><span>Courses <b>${courses.length}</b></span>
       <span>Dishes <b>${courses.reduce((n, c) => n + c.dishes.length, 0)}</b></span></div>
+    ${meal ? "" : `<p><button class="cookall" id="cookall">Cook this meal</button>
+      <span class="cooknote">Every recipe at once, from one prep plan, with a shopping list.</span></p>`}
     <div class="courses">${cards}</div>
     <section class="wine">
       <h3>Drinks, in order</h3>
@@ -345,10 +367,112 @@ function renderMenu(){
     <div class="pairing">
       <h4>How the courses balance</h4>
       <div>${esc(m.menu_notes)}</div>
-    </div>`);
+    </div>
+    <section class="mealplan" id="mealplan">${mealPlanHTML()}</section>`);
   // No ingredient-pairing chips here: epicure-cooc scores ingredients, not whole dishes, so they
   // say nothing about how the courses go together. Each dish's recipe shows its own.
-  el.querySelectorAll(".cook").forEach(b => b.onclick = () => cookDish(Number(b.dataset.ci), Number(b.dataset.di), b));
+  el.querySelectorAll(".cook").forEach(b => b.onclick = () => b.classList.contains("failed")
+    ? writeMealDish(b.dataset.id).then(refreshMeal) : cookDish(Number(b.dataset.ci), Number(b.dataset.di), b));
+  const all = el.querySelector("#cookall");
+  if (all) all.onclick = () => cookMeal();
+}
+
+function cookButton(d, ci, di){
+  const st = meal && meal.status.get(d.id);
+  const [label, cls, off] = st === "writing" ? ["writing\u2026", "", true] : st === "failed" ? ["Try again", " failed", false]
+    : [recipeOf(d) ? "Open the recipe" : "Write the recipe", "", false];
+  return `<button class="cook${cls}" data-id="${esc(d.id)}" data-ci="${ci}" data-di="${di}"${off ? " disabled" : ""}>${label}</button>`;
+}
+
+// The cooked meal's plan: timeline, oven, shared components and (once every recipe is in) the
+// shopping list. Empty until "Cook this meal".
+function mealPlanHTML(){
+  if (!meal || !currentMenu) return "";
+  const p = meal.plan || {}, idx = dishIndex(currentMenu);
+  const title = id => idx.has(id) ? idx.get(id).dish.title : id;
+  const rows = timelineRows(p, currentMenu).map(r => `<li><span class="when">${esc(r.label)}</span><ul>${
+    r.tasks.map(t => `<li>${esc(t.do)}${t.dish ? ` <span class="who">&middot; ${esc(t.dish)}</span>` : ""}</li>`).join("")}</ul></li>`).join("");
+  const oven = (p.oven || []).filter(o => idx.has(o.dish)).map(o => `<li>${esc(title(o.dish))}: ${esc(o.temp_c)} &deg;C,
+    ${esc(whenLabel(o.start_min).toLowerCase())} to ${esc(whenLabel(o.end_min).toLowerCase())}</li>`).join("");
+  const ids = [...idx.keys()], ready = ids.filter(id => meal.status.get(id) === "ready" && recipeOf(idx.get(id).dish));
+  const recipes = new Map(ready.map(id => [id, dishRecipes.get(id).recipe]));
+  const comps = sharedComponents(p, recipes).map(c => `<li><b>${esc(c.name)}</b>${c.makes ? ` (${esc(c.makes)})` : ""}: made in the
+    ${esc(title(c.made_in))}, also used in the ${c.users.map(title).map(esc).join(" and ")}</li>`).join("");
+  const list = shoppingList(currentMenu, recipes);
+  const shop = ready.length === ids.length
+    ? `<ul class="shop">${list.items.map(x => `<li><b>${esc(x.item)}</b> <span class="q">${
+        x.uses.map(u => `${esc(u.quantity)} ${esc(u.dish.toLowerCase())}`.trim()).join(" &middot; ")}</span></li>`).join("")}</ul>
+      ${list.cupboard.length ? `<p class="cooknote">From the cupboard: ${list.cupboard.map(esc).join(", ")}.</p>` : ""}`
+    : `<p class="cooknote">It comes when every recipe is written (${ready.length} of ${ids.length} ready).</p>`;
+  return `<h3>Meal plan</h3>${p.notes ? `<p>${esc(p.notes)}</p>` : ""}
+    <h4>When to do what</h4><ol>${rows}</ol>
+    ${oven ? `<h4>Oven</h4><ul>${oven}</ul>` : ""}
+    ${comps ? `<h4>Made once, used twice</h4><ul>${comps}</ul>` : ""}
+    <h4>Shopping list</h4>${shop}
+    <p class="tablenote">Times count back from when the guests sit down. Quantities stay per dish, side by side.</p>`;
+}
+
+// Update the dish buttons and the plan in place, without moving the reader's scroll.
+function refreshMeal(){
+  if (view !== "menu" || !currentMenu) return;
+  const idx = dishIndex(currentMenu);
+  document.querySelectorAll("#recipe .cook").forEach(b => {
+    const e = idx.get(b.dataset.id); if (!e) return;
+    const tmp = document.createElement("div"); tmp.innerHTML = cookButton(e.dish, e.ci, e.di);
+    const nb = tmp.firstChild; b.replaceWith(nb);
+    nb.onclick = () => nb.classList.contains("failed")
+      ? writeMealDish(nb.dataset.id).then(refreshMeal) : cookDish(e.ci, e.di, nb);
+  });
+  const mp = $("#mealplan"); if (mp) mp.innerHTML = mealPlanHTML();
+}
+
+// "Cook this meal": one plan call (a meal slot), then every dish against the plan, 3 at a time.
+// The chat is for browsing until they are all written; ready dishes open at once.
+async function cookMeal(){
+  if (!currentMenu || (meal && meal.running)) return;
+  const model = await modelReady;
+  setBusy(true);
+  const data = await ask("/api/meal/plan", {messages: [{role: "user", content: `Plan the cooking of ${currentMenu.title || "the meal"}`}],
+    current_menu: currentMenu, brief: menuBrief || model.briefFor(currentMenu.title || "", null)}, "planning the cooking...");
+  if (!data) return setBusy(false);
+  const ids = [...dishIndex(currentMenu).keys()];
+  meal = {plan: data.plan, token: data.meal_token, status: new Map(ids.map(id => [id, "writing"])), running: true};
+  openDish = null; currentRecipe = null; renderMenu();
+  const start = `The plan is ready. Writing all ${ids.length} recipes now; open each one as it's done.`;
+  addMsg("bot", start); chat.push({role: "assistant", content: start}); setSheet(true);
+  let next = 0;
+  const worker = async () => { while (next < ids.length) await writeMealDish(ids[next++], model); };
+  await Promise.all([worker(), worker(), worker()]);
+  meal.running = false;
+  const failed = ids.filter(id => meal.status.get(id) === "failed").length;
+  const done = failed ? `${ids.length - failed} of ${ids.length} recipes are written. Press "Try again" on the others.`
+    : `All ${ids.length} recipes are written. The prep plan and shopping list are under the menu.`;
+  addMsg("bot", done); chat.push({role: "assistant", content: done});
+  refreshMeal(); setBusy(false);
+}
+
+// One dish of the cooked meal, written against the plan with the meal token (no recipe slot).
+async function writeMealDish(id, model){
+  model = model || await modelReady;
+  const e = dishIndex(currentMenu).get(id);
+  if (!meal || !e) return;
+  const d = e.dish, cooked = meal;
+  meal.status.set(id, "writing"); refreshMeal();
+  const brief = model.briefFor(`${d.title} ${(d.main_ingredients||[]).join(" ")} ${(menuBrief && menuBrief.cuisine) || ""}`, null);
+  try{
+    const res = await fetch(API + "/api/meal/dish", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({meal_token: meal.token, menu: currentMenu, plan: meal.plan, dish_id: id, brief})});
+    const data = await res.json().catch(() => ({}));
+    if (cooked !== meal) return;                 // the menu changed meanwhile: drop it
+    if (!res.ok || data.error || !data.recipe) {
+      meal.status.set(id, "failed");
+      if (res.status === 403 || res.status === 429) addMsg("err", data.error || "The meal pass ran out.");
+    } else {
+      dishRecipes.set(id, {title: d.title, recipe: data.recipe, brief: data.brief || brief});
+      meal.status.set(id, "ready");
+    }
+  }catch(err){ if (cooked === meal) meal.status.set(id, "failed"); }
+  refreshMeal();
 }
 
 // Ask the API (and wait); returns the parsed body, or null after showing the error in the chat.
@@ -371,9 +495,10 @@ async function ask(path, body, label, later){
 async function cookDish(ci, di, btn, asked){
   const c = currentMenu.courses[ci], d = c.dishes[di];
   const model = await modelReady;
-  if (dishRecipes.has(d.title)) {
-    openDish = {ci, di}; currentRecipe = dishRecipes.get(d.title).recipe; setSheet(true);
-    return renderRecipe(currentRecipe, dishRecipes.get(d.title).brief, model);
+  const have = recipeOf(d);
+  if (have) {
+    openDish = {ci, di}; currentRecipe = have.recipe; setSheet(true);
+    return renderRecipe(currentRecipe, have.brief, model);
   }
   const plate = c.dishes.filter((_, k) => k !== di).map(x => x.title).join("; ");
   const others = currentMenu.courses.filter((_, k) => k !== ci)
@@ -388,7 +513,7 @@ async function cookDish(ci, di, btn, asked){
   const msgs = [{role:"user", content:text.slice(0, 1900)}];
   const data = await ask("/api/generate", {messages: msgs, current_recipe: null, brief}, "writing the recipe...");
   if (data) {
-    dishRecipes.set(d.title, {recipe: data.recipe, brief: data.brief || brief});
+    dishRecipes.set(d.id, {title: d.title, recipe: data.recipe, brief: data.brief || brief});
     openDish = {ci, di}; currentRecipe = data.recipe;
     chat.push({role:"assistant", content: data.assistant_message || "Done."});
     renderRecipe(currentRecipe, data.brief || brief, model);
@@ -418,12 +543,16 @@ async function send(text){
     row.onclick = e => { if (e.target.tagName === "BUTTON" && !e.target.disabled) send(e.target.textContent); };
     log.appendChild(row); log.scrollTop = log.scrollHeight;
     setSheet(false);
+  } else if (route && route.action === "cook_meal") {
+    setBusy(false);
+    return cookMeal();
   } else if (route && route.action === "open_dish") {
     setBusy(false);
     return cookDish(route.course, route.dish, null, true);
   } else if (data && data.menu) {
     // Recipes already written stay with their dish title, so unchanged dishes keep them.
     currentMenu = normaliseMenu(data.menu); menuBrief = data.brief || brief; openDish = null; currentRecipe = null;
+    meal = null;                                 // the plan was for the old menu; recipes stay by id + title
     drinks = planPours(currentMenu, model.sim);
     renderMenu();
     const reply = data.assistant_message || "Done."; addMsg("bot", reply);
@@ -431,7 +560,8 @@ async function send(text){
   } else if (data && data.recipe) {
     if (!route.edit) openDish = null;            // a new dish stands on its own, outside the menu
     currentRecipe = data.recipe;
-    if (openDish !== null) dishRecipes.set(currentMenu.courses[openDish.ci].dishes[openDish.di].title, {recipe: data.recipe, brief: data.brief || brief});
+    if (openDish !== null) { const od = currentMenu.courses[openDish.ci].dishes[openDish.di];
+      dishRecipes.set(od.id, {title: od.title, recipe: data.recipe, brief: data.brief || brief}); }
     renderRecipe(data.recipe, data.brief || brief, model);
     const reply = data.assistant_message || "Done."; addMsg("bot", reply);
     chat.push({role:"assistant", content:reply}); setSheet(true);
