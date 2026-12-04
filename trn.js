@@ -3,35 +3,45 @@
 // spanning exactly the rows it combines, later steps further right, the last step on the far
 // right spanning the whole dish.
 //
-// Input: the recipe's `ingredients` and `table` ({before: [...], steps: [{id, do, uses}]}),
-// where `uses` holds ingredient indexes (numbers) and ids of earlier steps (strings).
-// Output: {rows, cols} describing the grid, or null if the table isn't a proper tree
-// (the page then shows only the written method).
+// Input: the recipe's `ingredients` and its written `steps`, each
+//   {text, do, uses}   text = the step as written, do = 1-4 word label for the table,
+//                      uses = ingredient indexes (numbers) and earlier steps ("s1" = step 1).
+// A step with no `uses` (preheat, line a tin) becomes a full-width row above the table.
+// The table is drawn from the same steps as the written method, so the two can't disagree.
+// Output: the grid, or null if the steps aren't a clean tree (every ingredient and every
+// step but the last used exactly once); the page then shows only the written method.
 
-export function layoutTable(ingredients, table) {
-  if (!table || !Array.isArray(table.steps) || !table.steps.length || !Array.isArray(ingredients)) return null;
-  const steps = new Map();
-  const usedBy = new Map();             // "i3" / "s:mix1" -> parent step id
-  for (const s of table.steps) {
-    if (!s || typeof s.id !== "string" || steps.has(s.id) || !Array.isArray(s.uses) || !s.uses.length) return null;
+export function layoutTable(ingredients, steps) {
+  if (!Array.isArray(ingredients) || !ingredients.length || !Array.isArray(steps)) return null;
+  const before = [];
+  const work = [];                      // steps that use something: {id, do, uses}
+  const usedBy = new Map();             // "i3" / "s:s2" -> id of the step that uses it
+  const seen = new Set();
+  for (const [n, s] of steps.entries()) {
+    if (!s || typeof s !== "object" || !Array.isArray(s.uses)) return null;
+    const id = "s" + (n + 1), label = String(s.do || "").trim();
+    if (!label) return null;
+    if (!s.uses.length) { before.push(label); continue; }
     for (const u of s.uses) {
       let key;
       if (Number.isInteger(u) && u >= 0 && u < ingredients.length) key = "i" + u;
-      else if (typeof u === "string" && steps.has(u)) key = "s:" + u;   // only earlier steps
+      else if (typeof u === "string" && seen.has(u)) key = "s:" + u;   // earlier steps only
       else return null;
       if (usedBy.has(key)) return null;   // each thing goes into one step only
-      usedBy.set(key, s.id);
+      usedBy.set(key, id);
     }
-    steps.set(s.id, s);
+    seen.add(id);
+    work.push({id, do: label, uses: s.uses});
   }
-  const root = table.steps[table.steps.length - 1];
-  for (const s of table.steps) if (s !== root && !usedBy.has("s:" + s.id)) return null;
+  if (!work.length) return null;
+  const root = work[work.length - 1];
+  for (const s of work) if (s !== root && !usedBy.has("s:" + s.id)) return null;
+  for (let i = 0; i < ingredients.length; i++) if (!usedBy.has("i" + i)) return null;
 
   // Column of each step: one right of its furthest-right input (ingredients are column 0).
+  const byId = new Map(work.map(s => [s.id, s]));
   const col = new Map();
-  for (const s of table.steps) {
-    col.set(s.id, 1 + Math.max(...s.uses.map(u => typeof u === "string" ? col.get(u) : 0)));
-  }
+  for (const s of work) col.set(s.id, 1 + Math.max(...s.uses.map(u => typeof u === "string" ? col.get(u) : 0)));
   const width = col.get(root.id);       // step columns; total columns = width + 1
 
   // Row order: walk the tree from the last step, inputs in the order given, so every step's
@@ -40,7 +50,7 @@ export function layoutTable(ingredients, table) {
   const span = new Map();               // step id -> [firstRow, rowCount]
   (function walk(id) {
     const first = order.length;
-    for (const u of steps.get(id).uses) typeof u === "string" ? walk(u) : order.push(u);
+    for (const u of byId.get(id).uses) typeof u === "string" ? walk(u) : order.push(u);
     span.set(id, [first, order.length - first]);
   })(root.id);
 
@@ -51,24 +61,20 @@ export function layoutTable(ingredients, table) {
     const gap = parentCol("i" + ing) - 1;
     if (gap > 0) rows[r].push({kind: "gap", col: 1, colspan: gap, rowspan: 1});
   });
-  for (const s of table.steps) {
+  for (const s of work) {
     const [first, n] = span.get(s.id);
     const c = col.get(s.id);
     const end = s === root ? width : parentCol("s:" + s.id) - 1;
-    rows[first].push({kind: "step", text: String(s.do || ""), col: c, colspan: end - c + 1, rowspan: n});
+    rows[first].push({kind: "step", text: s.do, col: c, colspan: end - c + 1, rowspan: n});
   }
   rows.forEach(r => r.sort((a, b) => a.col - b.col));
-
-  // Ingredients the steps never mention (shouldn't happen) still get listed, below the dish.
-  const extra = ingredients.map((_, i) => i).filter(i => !usedBy.has("i" + i));
-  const before = (Array.isArray(table.before) ? table.before : []).map(String).filter(Boolean);
-  return {before, rows, extra, cols: width + 1};
+  return {before, rows, cols: width + 1};
 }
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
 
-export function tableHTML(ingredients, table) {
-  const t = layoutTable(ingredients, table);
+export function tableHTML(ingredients, steps) {
+  const t = layoutTable(ingredients, steps);
   if (!t) return null;
   const ingCell = i => {
     const x = ingredients[i] || {};
@@ -87,6 +93,5 @@ export function tableHTML(ingredients, table) {
       : c.kind === "gap" ? `<td class="tg" colspan="${c.colspan}"></td>`
       : `<td class="ts" rowspan="${c.rowspan}" colspan="${c.colspan}">${esc(c.text)}</td>`).join("") + "</tr>");
   }
-  for (const i of t.extra) out.push(`<tr>${ingCell(i)}<td class="tg" colspan="${t.cols - 1}"></td></tr>`);
   return `<table class="trn">${out.join("")}</table>`;
 }

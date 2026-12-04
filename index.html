@@ -47,10 +47,8 @@
   ul.ing li .q{color:var(--muted);white-space:nowrap}
   ol.steps{margin:0;padding-left:20px}
   ol.steps li{padding:0 0 14px;line-height:1.55;font-size:15px}
-  .meta .view{margin-left:auto;display:flex;gap:4px}
-  .meta .view button{background:none;border:1px solid var(--line);color:var(--muted);
-    border-radius:14px;padding:2px 10px;font-size:12px;cursor:pointer}
-  .meta .view button.on{background:var(--accent-soft);border-color:var(--accent);color:var(--ink)}
+  .atglance{margin-top:34px}
+  .atglance h3{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent);margin:0 0 14px}
   .tablewrap{overflow-x:auto}
   table.trn{border-collapse:collapse;font-size:14px;min-width:100%}
   table.trn td{border:1.5px solid var(--accent);padding:6px 9px;vertical-align:middle;line-height:1.35}
@@ -172,43 +170,35 @@ function addMsg(role, text){
 
 // The recipe comes from a model: escape everything that goes into the page.
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
-// Which view the reader last chose: the written method, or the recipe table.
-let view = localStorage.getItem("epicure-view") || "table";
 
 function renderRecipe(r, brief){
   $("#empty").style.display = "none";
   const el = $("#recipe"); el.style.display = "block";
   const ing = (r.ingredients||[]).map(i =>
     `<li><span>${esc(i.item??i)}</span><span class="q">${esc(i.quantity)}</span></li>`).join("");
-  const steps = (r.steps||[]).map(s => `<li>${esc(s)}</li>`).join("");
+  const steps = (r.steps||[]).map(s => `<li>${esc(s && s.text != null ? s.text : s)}</li>`).join("");
   const chips = (brief && brief.candidates||[]).slice(0,8).map(c =>
     `<span class="c">${esc(c.name.replace(/_/g," "))} <small>${esc(c.score)}</small></span>`).join("");
-  const table = tableHTML(r.ingredients, r.table);   // null when the model's table isn't a clean tree
-  const shown = table ? view : "steps";
-  const toggle = table ? `<span class="view">
-      <button data-view="table" class="${shown==="table"?"on":""}">Table</button>
-      <button data-view="steps" class="${shown==="steps"?"on":""}">Steps</button></span>` : "";
+  const table = tableHTML(r.ingredients, r.steps);   // null when the steps aren't a clean tree
   el.innerHTML = `
     <h2>${esc(r.title||"Recipe")}</h2>
     <p class="desc">${esc(r.description)}</p>
-    <div class="meta"><span>Serves <b>${esc(r.servings??"-")}</b></span><span>Time <b>${esc(r.time||"-")}</b></span>${toggle}</div>
-    ${shown==="table" ? `
-    <div class="tablewrap">${table}</div>
-    <p class="tablenote">Read left to right: each step joins the rows it spans.
-      Layout after Michael Chu's <a href="https://www.cookingforengineers.com/">Cooking for Engineers</a> tables.</p>` : `
+    <div class="meta"><span>Serves <b>${esc(r.servings??"-")}</b></span><span>Time <b>${esc(r.time||"-")}</b></span></div>
     <div class="cols">
       <div><h3>Ingredients</h3><ul class="ing">${ing}</ul></div>
       <div><h3>Method</h3><ol class="steps">${steps}</ol></div>
-    </div>`}
+    </div>${table ? `
+    <section class="atglance">
+      <h3>At a glance</h3>
+      <div class="tablewrap">${table}</div>
+      <p class="tablenote">Read left to right: each step joins the rows it spans.
+        Layout after Michael Chu's <a href="https://www.cookingforengineers.com/">Cooking for Engineers</a> tables.</p>
+    </section>` : ""}
     <div class="pairing">
       <h4>Why these pairings &middot; epicure-cooc</h4>
       <div>${esc(r.pairing_notes)}</div>
       <div class="chips">${chips}</div>
     </div>`;
-  el.querySelectorAll(".view button").forEach(b => b.onclick = () => {
-    view = b.dataset.view; localStorage.setItem("epicure-view", view);
-    renderRecipe(r, brief);
-  });
 }
 
 async function send(text){
