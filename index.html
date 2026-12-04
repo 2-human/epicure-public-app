@@ -96,6 +96,15 @@
   .course .cook:hover{background:var(--accent-soft);border-color:var(--accent)}
   .course .cook:disabled{opacity:.5;cursor:default}
   .course .cook.failed{border-color:#d9a093;color:#9b2c20}
+  /* writing one by one: a bar inside the dish's button, and one for the meal */
+  .course .cook.busy{position:relative;overflow:hidden;opacity:1;min-width:150px;text-align:left;color:var(--muted)}
+  .course .cook.busy .fill{position:absolute;inset:0 auto 0 0;width:calc(var(--p, 0) * 100%);
+    background:var(--accent-soft);transition:width .3s linear}
+  .course .cook.busy span{position:relative}
+  .mealbar{margin:0 0 14px}
+  .mealbar .track{height:6px;border-radius:3px;background:var(--chip);overflow:hidden}
+  .mealbar .track div{height:100%;width:calc(var(--p, 0) * 100%);background:var(--accent);transition:width .3s linear}
+  .mealbar p{margin:6px 0 0}
   .cookall{background:var(--accent);color:#fff;border:0;border-radius:18px;padding:9px 18px;font:inherit;
     font-weight:600;cursor:pointer;margin:0 10px 6px 0}
   .cookall:disabled{opacity:.5;cursor:default}
@@ -210,7 +219,8 @@
 import { loadRecipeModel } from "./epicure.js?v=5";
 import { tableHTML } from "./trn.js?v=4";
 import { pairWines, planPours } from "./wine.js?v=4";
-import { ensureIds, dishIndex, whenLabel, timelineRows, shoppingList, sharedComponents } from "./meal.js?v=1";
+import { ensureIds, dishIndex, whenLabel, timelineRows, shoppingList, sharedComponents,
+  dishFraction, mealProgress, parseEvents } from "./meal.js?v=2";
 
 // The page is static (GitHub Pages); only the recipe writing needs the server, which holds the
 // key and the limits. Local runs talk to the local server (api/app.py on port 5050).
@@ -230,7 +240,8 @@ let view = null;                              // "recipe" | "menu" | null
 let currentRecipe = null, currentMenu = null, menuBrief = null;
 let drinks = {pours: [], byCourse: []};       // the current menu's pours
 const dishRecipes = new Map();                // dish id -> {title, recipe, brief}; survives menu edits
-let meal = null;                              // a cooked meal: {plan, token, status: Map id -> writing|ready|failed, running}
+let meal = null;                              // a cooked meal: {plan, token, status: Map id -> waiting|writing|checking|ready|failed,
+                                              //   chars: Map id -> characters received, running}
 // A dish's recipe, if one was written for the dish as it is now (an edit may change the title).
 const recipeOf = d => { const e = dishRecipes.get(d.id); return e && e.title === d.title ? e : null; };
 let openDish = null;                          // {ci, di} of the dish whose recipe is shown
@@ -375,7 +386,7 @@ function renderMenu(){
     <p class="desc">${esc(m.description)}</p>
     <div class="meta"><span>Serves <b>${esc(m.servings??"-")}</b></span><span>Courses <b>${courses.length}</b></span>
       <span>Dishes <b>${courses.reduce((n, c) => n + c.dishes.length, 0)}</b></span></div>
-    ${meal ? "" : `<p><button class="cookall" id="cookall">Cook this meal</button>
+    ${meal ? `<div class="mealbar" id="mealbar">${mealBarHTML()}</div>` : `<p><button class="cookall" id="cookall">Cook this meal</button>
       <span class="cooknote">Every recipe at once, from one prep plan, with a shopping list.</span></p>`}
     <div class="courses">${cards}</div>
     <section class="wine">
@@ -399,9 +410,33 @@ function renderMenu(){
 
 function cookButton(d, ci, di){
   const st = meal && meal.status.get(d.id);
-  const [label, cls, off] = st === "writing" ? ["writing\u2026", "", true] : st === "failed" ? ["Try again", " failed", false]
-    : [recipeOf(d) ? "Open the recipe" : "Write the recipe", "", false];
-  return `<button class="cook${cls}" data-id="${esc(d.id)}" data-ci="${ci}" data-di="${di}"${off ? " disabled" : ""}>${label}</button>`;
+  const attrs = `data-id="${esc(d.id)}" data-ci="${ci}" data-di="${di}"`;
+  if (st === "waiting" || st === "writing" || st === "checking")
+    return `<button class="cook busy" ${attrs} disabled style="--p:${dishFraction(st, meal.chars.get(d.id))}"><span class="fill"></span><span class="lbl">${busyLabel(d.id)}</span></button>`;
+  const [label, cls] = st === "failed" ? ["Try again", " failed"] : [recipeOf(d) ? "Open the recipe" : "Write the recipe", ""];
+  return `<button class="cook${cls}" ${attrs}>${label}</button>`;
+}
+
+function busyLabel(id){
+  const st = meal.status.get(id);
+  return st === "waiting" ? "waiting" : st === "checking" ? "checking\u2026"
+    : `writing\u2026 ${Math.round(dishFraction(st, meal.chars.get(id)) * 100)}%`;
+}
+
+function mealBarHTML(){
+  const ids = [...dishIndex(currentMenu).keys()], p = mealProgress(ids, meal.status, meal.chars);
+  const words = p.ready === p.total ? `All ${p.total} recipes are written.`
+    : `${p.ready} of ${p.total} recipes written${p.failed ? `, ${p.failed} to try again` : ""}.`
+      + (meal.running ? " Open each one as it's done." : "");
+  return `<div class="track" style="--p:${p.fraction}"><div></div></div><p class="cooknote">${words}</p>`;
+}
+
+// While a dish streams: move its bar and the meal's bar, nothing else (the reader may be scrolling).
+function showProgress(id){
+  if (view !== "menu" || !meal) return;
+  const b = document.querySelector(`#recipe .cook.busy[data-id="${CSS.escape(id)}"]`);
+  if (b) { b.style.setProperty("--p", dishFraction(meal.status.get(id), meal.chars.get(id))); b.querySelector(".lbl").textContent = busyLabel(id); }
+  const mb = $("#mealbar"); if (mb) mb.innerHTML = mealBarHTML();
 }
 
 // The cooked meal's plan: timeline, oven, shared components and (once every recipe is in) the
@@ -444,10 +479,13 @@ function refreshMeal(){
       ? writeMealDish(nb.dataset.id).then(refreshMeal) : cookDish(e.ci, e.di, nb);
   });
   const mp = $("#mealplan"); if (mp) mp.innerHTML = mealPlanHTML();
+  const mb = $("#mealbar"); if (mb) mb.innerHTML = mealBarHTML();
 }
 
-// "Cook this meal": one plan call (a meal slot), then every dish against the plan, 3 at a time.
-// The chat is for browsing until they are all written; ready dishes open at once.
+// "Cook this meal": one plan call (a meal slot), then every dish against the plan, one at a time
+// in course order, each with a bar that moves as the recipe streams in. Ready dishes open at
+// once; the chat is for browsing until they are all written. Closing the page stops the queue:
+// dishes not started are never written.
 async function cookMeal(){
   if (!currentMenu || (meal && meal.running)) return;
   const model = await modelReady;
@@ -456,17 +494,19 @@ async function cookMeal(){
     current_menu: currentMenu, brief: menuBrief || model.briefFor(currentMenu.title || "", null)}, "planning the cooking...");
   if (!data) return setBusy(false);
   const ids = [...dishIndex(currentMenu).keys()];
-  meal = {plan: data.plan, token: data.meal_token, status: new Map(ids.map(id => [id, "writing"])), running: true};
+  meal = {plan: data.plan, token: data.meal_token, status: new Map(ids.map(id => [id, "waiting"])), chars: new Map(), running: true};
   if (data.kg) {                               // menus from before the graph get their ids here
     const first = !menuKg; menuKg = {...data.kg};
     if (first) reportDrinks(drinks.pours.map(p => p.courses.map(ci => menuKg.courses[ci])), drinks.pours.map(pourForKg));
   }
   openDish = null; currentRecipe = null; renderMenu();
-  const start = `The plan is ready. Writing all ${ids.length} recipes now; open each one as it's done.`;
+  const start = `The plan is ready. Writing the ${ids.length} recipes one by one, in course order; open each one as it's done.`;
   addMsg("bot", start); chat.push({role: "assistant", content: start}); setSheet(true);
-  let next = 0;
-  const worker = async () => { while (next < ids.length) await writeMealDish(ids[next++], model); };
-  await Promise.all([worker(), worker(), worker()]);
+  const cooked = meal;
+  for (const id of ids) {
+    if (cooked !== meal) return;                 // the menu changed: its old queue stops here
+    await writeMealDish(id, model);
+  }
   meal.running = false;
   const failed = ids.filter(id => meal.status.get(id) === "failed").length;
   const done = failed ? `${ids.length - failed} of ${ids.length} recipes are written. Press "Try again" on the others.`
@@ -476,26 +516,49 @@ async function cookMeal(){
 }
 
 // One dish of the cooked meal, written against the plan with the meal token (no recipe slot).
+// Streamed: the API sends "progress" (characters so far), "checking", then "done" with the
+// recipe. Refusals, and a stored recipe served again, come back as plain JSON.
 async function writeMealDish(id, model){
   model = model || await modelReady;
   const e = dishIndex(currentMenu).get(id);
   if (!meal || !e) return;
   const d = e.dish, cooked = meal;
-  meal.status.set(id, "writing"); refreshMeal();
+  meal.status.set(id, "writing"); meal.chars.set(id, 0); refreshMeal();
   const brief = model.briefFor(`${d.title} ${(d.main_ingredients||[]).join(" ")} ${(menuBrief && menuBrief.cuisine) || ""}`, null);
+  let data = {}, ok = false, status = 0;
   try{
     const res = await fetch(API + "/api/meal/dish", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({meal_token: meal.token, menu: currentMenu, plan: meal.plan, dish_id: id, brief})});
-    const data = await res.json().catch(() => ({}));
-    if (cooked !== meal) return;                 // the menu changed meanwhile: drop it
-    if (!res.ok || data.error || !data.recipe) {
-      meal.status.set(id, "failed");
-      if (res.status === 403 || res.status === 429) addMsg("err", data.error || "The meal pass ran out.");
+      body: JSON.stringify({meal_token: meal.token, menu: currentMenu, plan: meal.plan, dish_id: id, brief, stream: true})});
+    status = res.status;
+    if ((res.headers.get("Content-Type") || "").startsWith("text/event-stream")) {
+      const reader = res.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        if (cooked !== meal) { reader.cancel(); return; }
+        const got = parseEvents(buf + dec.decode(value, {stream: true}));
+        buf = got.rest;
+        for (const ev of got.events) {
+          if (ev.event === "progress") { meal.chars.set(id, ev.data.chars); showProgress(id); }
+          else if (ev.event === "checking") { meal.status.set(id, "checking"); showProgress(id); }
+          else if (ev.event === "done") { data = ev.data || {}; ok = true; }
+          else if (ev.event === "error") data = ev.data || {};
+        }
+      }
     } else {
-      dishRecipes.set(id, {title: d.title, recipe: data.recipe, brief: data.brief || brief, kg: data.kg || null});
-      meal.status.set(id, "ready");
+      data = await res.json().catch(() => ({}));
+      ok = res.ok;
     }
-  }catch(err){ if (cooked === meal) meal.status.set(id, "failed"); }
+  }catch(err){ ok = false; }
+  if (cooked !== meal) return;                   // the menu changed meanwhile: drop it
+  if (!ok || data.error || !data.recipe) {
+    meal.status.set(id, "failed");
+    if (status === 403 || status === 429) addMsg("err", data.error || "The meal pass ran out.");
+  } else {
+    dishRecipes.set(id, {title: d.title, recipe: data.recipe, brief: data.brief || brief, kg: data.kg || null});
+    meal.status.set(id, "ready");
+  }
   refreshMeal();
 }
 

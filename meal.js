@@ -93,3 +93,43 @@ export function sharedComponents(plan, recipes) {
   }
   return out;
 }
+
+// ---- Writing one by one, with progress (SPEC.md "Meal writing: one by one, with progress") ----
+
+// The usual size of a meal dish as it streams (thinking + recipe text), in characters. The bar
+// fills against it and holds at 95% until the recipe is in. Measured live 4 Dec 2026: 2,200-3,200
+// at the last progress event of 4 Sonnet 5.5 dishes.
+export const DISH_CHARS = 3500;
+
+// A dish's bar, 0..1: waiting 0, writing by characters (at most .95), checking .97, ready 1.
+export function dishFraction(status, chars) {
+  if (status === "ready") return 1;
+  if (status === "checking") return 0.97;
+  if (status === "writing") return Math.min(0.95, (chars || 0) / DISH_CHARS);
+  return 0;
+}
+
+// The meal's bar: finished dishes count whole, the one being written by its own bar.
+export function mealProgress(ids, status, chars) {
+  const ready = ids.filter(id => status.get(id) === "ready").length;
+  const failed = ids.filter(id => status.get(id) === "failed").length;
+  const part = ids.reduce((s, id) => s + (status.get(id) === "ready" ? 0 : dishFraction(status.get(id), chars.get(id))), 0);
+  return {ready, failed, total: ids.length, fraction: ids.length ? (ready + part) / ids.length : 0};
+}
+
+// Server-Sent Events from text received so far: complete events, and the unfinished rest to keep.
+// Each event is {event, data} with data parsed as JSON (null when it isn't).
+export function parseEvents(buffer) {
+  const blocks = buffer.replace(/\r\n/g, "\n").split("\n\n"), rest = blocks.pop(), events = [];
+  for (const block of blocks) {
+    let event = "message", data = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+    }
+    if (!data.length) continue;
+    let parsed = null; try { parsed = JSON.parse(data.join("\n")); } catch (e) {}
+    events.push({event, data: parsed});
+  }
+  return {events, rest};
+}
