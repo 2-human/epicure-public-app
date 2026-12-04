@@ -138,8 +138,10 @@
   </aside>
 
 <script type="module">
-import { loadRecipeModel } from "./epicure.js";
-import { tableHTML } from "./trn.js";
+// GitHub Pages lets browsers keep files for 10 minutes. Bump ?v= whenever epicure.js or trn.js
+// changes, so a fresh page never runs with an old copy of either.
+import { loadRecipeModel } from "./epicure.js?v=2";
+import { tableHTML } from "./trn.js?v=2";
 
 // The page is static (GitHub Pages); only the recipe writing needs the server, which holds the
 // key and the limits. Local runs talk to the local server (api/app.py on port 5050).
