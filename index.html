@@ -324,7 +324,7 @@ function renderRecipe(r, brief, model){
     </section>` : ""}
     <div class="pairing">
       <h4>Why these pairings &middot; epicure-cooc</h4>
-      <div>${esc(r.pairing_notes)}</div>
+      ${r.pairing_notes ? `<div>${esc(r.pairing_notes)}</div>` : ""}
       <div class="chips">${chipsFor(brief)}</div>
     </div>`);
   // Shadow on the frozen ingredient column once the table has been scrolled sideways.
