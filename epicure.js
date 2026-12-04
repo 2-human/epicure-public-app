@@ -220,7 +220,9 @@ export function createRecipeModel({ E, itos, cuisine }) {
     return buildBrief(parsed);
   }
 
-  return { parse, buildBrief, briefFor, neighbors, slerp, cuisines: [...cuisinePoles].sort(), size: n };
+  /** Cosine similarity of two vocabulary words ("black_pepper"), or null if either is unknown. */
+  const sim = (a, b) => (index.has(a) && index.has(b) ? dot(vec(a), vec(b)) : null);
+  return { parse, buildBrief, briefFor, neighbors, slerp, sim, cuisines: [...cuisinePoles].sort(), size: n };
 }
 
 // Python's round(x, 3) on the values seen here (no exact half-way ties in float data).

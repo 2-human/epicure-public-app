@@ -67,6 +67,14 @@
   .tablewrap.scrolled table.trn td.ti{box-shadow:4px 0 6px -3px rgba(60,40,20,.25)}
   .tablenote{font-size:12px;color:var(--muted);margin-top:8px}
   .tablenote a{color:inherit}
+  .wine{margin-top:34px}
+  .wine h3{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent);margin:0 0 14px}
+  .wcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  .wcard{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--panel)}
+  .wcard .wrole{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  .wcard .wname{font-weight:700;font-size:16px;margin-top:4px}
+  .wcard .wgrape{font-size:12px;color:var(--muted);margin-top:1px}
+  .wcard .wwhy{font-size:14px;line-height:1.45;margin-top:8px}
   .pairing{margin-top:30px;background:var(--accent-soft);border-radius:12px;
     padding:16px 18px;font-size:14px;line-height:1.5}
   .pairing h4{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent)}
@@ -156,10 +164,11 @@
   </aside>
 
 <script type="module">
-// GitHub Pages lets browsers keep files for 10 minutes. Bump ?v= whenever epicure.js or trn.js
-// changes, so a fresh page never runs with an old copy of either.
-import { loadRecipeModel } from "./epicure.js?v=4";
+// GitHub Pages lets browsers keep files for 10 minutes. Bump ?v= whenever epicure.js, trn.js or
+// wine.js changes, so a fresh page never runs with an old copy of any of them.
+import { loadRecipeModel } from "./epicure.js?v=5";
 import { tableHTML } from "./trn.js?v=4";
+import { pairWines } from "./wine.js?v=1";
 
 // The page is static (GitHub Pages); only the recipe writing needs the server, which holds the
 // key and the limits. Local runs talk to the local server (api/app.py on port 5050).
@@ -191,7 +200,7 @@ function addMsg(role, text){
 // The recipe comes from a model: escape everything that goes into the page.
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 
-function renderRecipe(r, brief){
+function renderRecipe(r, brief, model){
   $("#empty").style.display = "none";
   const el = $("#recipe"); el.style.display = "block";
   const ing = (r.ingredients||[]).map(i =>
@@ -200,6 +209,10 @@ function renderRecipe(r, brief){
   const chips = (brief && brief.candidates||[]).slice(0,8).map(c =>
     `<span class="c">${esc(c.name.replace(/_/g," "))} <small>${esc(c.score)}</small></span>`).join("");
   const table = tableHTML(r.ingredients, r.steps);   // null when the steps aren't a clean tree
+  const wines = pairWines(r.wine_profile, model && model.sim).map(p => `
+        <div class="wcard"><div class="wrole">${esc(p.role)}</div>
+          <div class="wname">${esc(p.style.name)}</div><div class="wgrape">${esc(p.style.grapes)}</div>
+          <div class="wwhy">${esc(p.reason)}</div></div>`).join("");
   el.innerHTML = `
     <h2>${esc(r.title||"Recipe")}</h2>
     <p class="desc">${esc(r.description)}</p>
@@ -213,6 +226,12 @@ function renderRecipe(r, brief){
       <div class="tablewrap">${table}</div>
       <p class="tablenote">Read left to right: each step joins the rows it spans.
         Layout after Michael Chu's <a href="https://www.cookingforengineers.com/">Cooking for Engineers</a> tables.</p>
+    </section>` : ""}${wines ? `
+    <section class="wine">
+      <h3>Wine</h3>
+      <div class="wcards">${wines}</div>
+      <p class="tablenote">Picked by rule from the finished dish's weight, sweetness, acidity, salt, chilli and fat
+        (after Schuring's RoboSomm rules, as used by WineGraph).</p>
     </section>` : ""}
     <div class="pairing">
       <h4>Why these pairings &middot; epicure-cooc</h4>
@@ -249,7 +268,7 @@ async function send(text){
       setSheet(false);
     } else {
       currentRecipe = data.recipe;
-      renderRecipe(data.recipe, data.brief); $("#main").scrollTop = 0;
+      renderRecipe(data.recipe, data.brief, model); $("#main").scrollTop = 0;
       const reply = data.assistant_message || "Done.";
       addMsg("bot", reply);
       messages.push({role:"assistant", content:reply});
