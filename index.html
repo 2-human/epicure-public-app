@@ -55,7 +55,8 @@
   table.trn td.ti{min-width:170px}
   table.trn td.ti .tq{color:var(--muted);white-space:nowrap}
   table.trn td.tb{text-align:center;background:var(--accent-soft)}
-  table.trn td.ts{text-align:center;min-width:64px;max-width:110px}
+  table.trn td.ts{text-align:center;min-width:72px;max-width:120px}
+  table.trn td.ts .th{display:block;color:var(--muted);font-size:12px;margin-top:3px}
   .tablenote{font-size:12px;color:var(--muted);margin-top:8px}
   .tablenote a{color:inherit}
   .pairing{margin-top:30px;background:var(--accent-soft);border-radius:12px;
@@ -140,8 +141,8 @@
 <script type="module">
 // GitHub Pages lets browsers keep files for 10 minutes. Bump ?v= whenever epicure.js or trn.js
 // changes, so a fresh page never runs with an old copy of either.
-import { loadRecipeModel } from "./epicure.js?v=2";
-import { tableHTML } from "./trn.js?v=2";
+import { loadRecipeModel } from "./epicure.js?v=3";
+import { tableHTML } from "./trn.js?v=3";
 
 // The page is static (GitHub Pages); only the recipe writing needs the server, which holds the
 // key and the limits. Local runs talk to the local server (api/app.py on port 5050).
