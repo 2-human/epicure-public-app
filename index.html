@@ -234,6 +234,22 @@ let meal = null;                              // a cooked meal: {plan, token, st
 // A dish's recipe, if one was written for the dish as it is now (an edit may change the title).
 const recipeOf = d => { const e = dishRecipes.get(d.id); return e && e.title === d.title ? e : null; };
 let openDish = null;                          // {ci, di} of the dish whose recipe is shown
+// Knowledge-graph ids the API returns (SPEC "Stored generations"): the menu's {meal, courses,
+// dishes: {id -> node}} and the recipe on screen's {recipe, dish}. Used to link what is written
+// next, to report the drinks chosen here, and (step 5) for "I made this" and feedback.
+let menuKg = null, recipeKg = null;
+const reported = new Set();
+// The drinks wine.js chose, stored on the courses or recipe they go with. Fire and forget.
+function reportDrinks(parents, pairings){
+  const key = JSON.stringify(parents);
+  if (!pairings.length || parents.some(p => !p.length || p.some(x => !x)) || reported.has(key)) return;
+  reported.add(key);
+  fetch(API + "/api/kg/pairings", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({parents, pairings})}).catch(() => {});
+}
+const pourForKg = p => ({kind: p.kind === "wine" ? "wine" : p.kind === "other" ? "other" : "water",
+  name: p.kind === "wine" ? p.style.name : p.kind === "other" ? String(p.name).slice(0, 80) : "",
+  role: "", reason: String(p.reason || "").slice(0, 300)});
 
 // Menus from an older API had flat courses ({title, description, ...}); treat each as one dish.
 // Every dish gets an id (the API sets them; older menus get them here).
@@ -293,7 +309,11 @@ function renderRecipe(r, brief, model){
   const steps = (r.steps||[]).map(s => `<li>${esc(s && s.text != null ? s.text : s)}</li>`).join("");
   const table = tableHTML(r.ingredients, r.steps);   // null when the steps aren't a clean tree
   // From a menu, the course keeps the wine chosen for the whole meal; on its own, pick for the dish.
-  const wines = fromMenu ? "" : pairWines(r.wine_profile, model && model.sim).map(p => `
+  const picked = fromMenu ? [] : pairWines(r.wine_profile, model && model.sim);
+  if (picked.length && recipeKg && recipeKg.recipe)
+    reportDrinks(picked.map(() => [recipeKg.recipe]), picked.map(p => ({kind: "wine", name: p.style.name,
+      role: String(p.role || "").slice(0, 300), reason: String(p.reason || "").slice(0, 300)})));
+  const wines = picked.map(p => `
         <div class="wcard"><div class="wrole">${esc(p.role)}</div>
           <div class="wname">${esc(p.style.name)}</div><div class="wgrape">${esc(p.style.grapes)}</div>
           <div class="wwhy">${esc(p.reason)}</div></div>`).join("");
@@ -331,7 +351,7 @@ function renderRecipe(r, brief, model){
   const wrap = el.querySelector(".tablewrap");
   if (wrap) wrap.onscroll = () => wrap.classList.toggle("scrolled", wrap.scrollLeft > 0);
   const back = el.querySelector("#back");
-  if (back) back.onclick = e => { e.preventDefault(); openDish = null; currentRecipe = null; renderMenu(); };
+  if (back) back.onclick = e => { e.preventDefault(); openDish = null; currentRecipe = null; recipeKg = null; renderMenu(); };
 }
 
 function renderMenu(){
@@ -437,6 +457,10 @@ async function cookMeal(){
   if (!data) return setBusy(false);
   const ids = [...dishIndex(currentMenu).keys()];
   meal = {plan: data.plan, token: data.meal_token, status: new Map(ids.map(id => [id, "writing"])), running: true};
+  if (data.kg) {                               // menus from before the graph get their ids here
+    const first = !menuKg; menuKg = {...data.kg};
+    if (first) reportDrinks(drinks.pours.map(p => p.courses.map(ci => menuKg.courses[ci])), drinks.pours.map(pourForKg));
+  }
   openDish = null; currentRecipe = null; renderMenu();
   const start = `The plan is ready. Writing all ${ids.length} recipes now; open each one as it's done.`;
   addMsg("bot", start); chat.push({role: "assistant", content: start}); setSheet(true);
@@ -468,7 +492,7 @@ async function writeMealDish(id, model){
       meal.status.set(id, "failed");
       if (res.status === 403 || res.status === 429) addMsg("err", data.error || "The meal pass ran out.");
     } else {
-      dishRecipes.set(id, {title: d.title, recipe: data.recipe, brief: data.brief || brief});
+      dishRecipes.set(id, {title: d.title, recipe: data.recipe, brief: data.brief || brief, kg: data.kg || null});
       meal.status.set(id, "ready");
     }
   }catch(err){ if (cooked === meal) meal.status.set(id, "failed"); }
@@ -497,7 +521,7 @@ async function cookDish(ci, di, btn, asked){
   const model = await modelReady;
   const have = recipeOf(d);
   if (have) {
-    openDish = {ci, di}; currentRecipe = have.recipe; setSheet(true);
+    openDish = {ci, di}; currentRecipe = have.recipe; recipeKg = have.kg || null; setSheet(true);
     return renderRecipe(currentRecipe, have.brief, model);
   }
   const plate = c.dishes.filter((_, k) => k !== di).map(x => x.title).join("; ");
@@ -511,9 +535,11 @@ async function cookDish(ci, di, btn, asked){
   if (!asked) { addMsg("user", `Recipe: ${d.title}`); chat.push({role:"user", content:`The recipe for ${d.title}, please.`}); }
   const brief = model.briefFor(`${d.title} ${(d.main_ingredients||[]).join(" ")} ${(menuBrief && menuBrief.cuisine) || ""}`, null);
   const msgs = [{role:"user", content:text.slice(0, 1900)}];
-  const data = await ask("/api/generate", {messages: msgs, current_recipe: null, brief}, "writing the recipe...");
+  const data = await ask("/api/generate", {messages: msgs, current_recipe: null, brief,
+    kg_dish: menuKg ? menuKg.dishes[d.id] : undefined}, "writing the recipe...");
   if (data) {
-    dishRecipes.set(d.id, {title: d.title, recipe: data.recipe, brief: data.brief || brief});
+    recipeKg = data.kg || null;
+    dishRecipes.set(d.id, {title: d.title, recipe: data.recipe, brief: data.brief || brief, kg: recipeKg});
     openDish = {ci, di}; currentRecipe = data.recipe;
     chat.push({role:"assistant", content: data.assistant_message || "Done."});
     renderRecipe(currentRecipe, data.brief || brief, model);
@@ -532,8 +558,9 @@ async function send(text){
   const model = await modelReady.catch(e => { addMsg("err", "The pairing model didn't load: " + e.message); return null; });
   if (!model) return setBusy(false);
   const brief = model.briefFor(text, view === "recipe" ? currentRecipe : null);
+  const openId = openDish !== null && currentMenu ? currentMenu.courses[openDish.ci].dishes[openDish.di].id : null;
   const data = await ask("/api/chat", {messages: chat.slice(-40), current_recipe: currentRecipe,
-    current_menu: currentMenu, view, brief}, "thinking...", "cooking...");
+    current_menu: currentMenu, view, brief, kg_dish: openId && menuKg ? menuKg.dishes[openId] : undefined}, "thinking...", "cooking...");
   const route = data && data.route;
   if (route && route.action === "ask") {
     addMsg("bot", route.question);
@@ -553,15 +580,17 @@ async function send(text){
     // Recipes already written stay with their dish title, so unchanged dishes keep them.
     currentMenu = normaliseMenu(data.menu); menuBrief = data.brief || brief; openDish = null; currentRecipe = null;
     meal = null;                                 // the plan was for the old menu; recipes stay by id + title
+    menuKg = data.kg || null; recipeKg = null;
     drinks = planPours(currentMenu, model.sim);
+    if (menuKg) reportDrinks(drinks.pours.map(p => p.courses.map(ci => menuKg.courses[ci])), drinks.pours.map(pourForKg));
     renderMenu();
     const reply = data.assistant_message || "Done."; addMsg("bot", reply);
     chat.push({role:"assistant", content:reply}); setSheet(true);
   } else if (data && data.recipe) {
     if (!route.edit) openDish = null;            // a new dish stands on its own, outside the menu
-    currentRecipe = data.recipe;
+    currentRecipe = data.recipe; recipeKg = data.kg || null;
     if (openDish !== null) { const od = currentMenu.courses[openDish.ci].dishes[openDish.di];
-      dishRecipes.set(od.id, {title: od.title, recipe: data.recipe, brief: data.brief || brief}); }
+      dishRecipes.set(od.id, {title: od.title, recipe: data.recipe, brief: data.brief || brief, kg: recipeKg}); }
     renderRecipe(data.recipe, data.brief || brief, model);
     const reply = data.assistant_message || "Done."; addMsg("bot", reply);
     chat.push({role:"assistant", content:reply}); setSheet(true);
