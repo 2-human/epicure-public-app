@@ -86,16 +86,17 @@ function ruledOut(w, d, weightGap) {
   if (d.piquant >= 2 && w.bitter >= 2) return "tannin fans the chilli";
   if (d.piquant >= 3 && w.weight >= 4) return "too strong for the chilli";
   if (d.fish && w.bitter >= 2) return "tannin turns metallic with fish";
+  // Schuring's clash rules: strong tannin with salty or sharp food tastes harsh.
+  if (d.salt >= 3 && w.bitter >= 3) return "salt makes tannin harsh";
+  if (d.acid >= 3 && w.bitter >= 3) return "acid makes tannin harsh";
   return "";
 }
 
 const words = s => s.replace(/_/g, " ");
 
-/**
- * Up to three suggestions for the dish: one that echoes it, one that contrasts with it and one
- * more, each {style, role, reason}. `sim(a, b)` (optional) is the model's word similarity.
- */
-export function pairWines(profile, sim = null) {
+// Every style that may be served with the dish, scored: {w, congruent, contrast, echoReason,
+// contrastReason, hasContrast}. Empty if the profile is unusable or nothing passes the rules.
+function scoreWines(profile, sim) {
   const d = cleanProfile(profile);
   if (!d) return [];
   const key = a => a.replace(/\s+/g, "_");
@@ -124,15 +125,18 @@ export function pairWines(profile, sim = null) {
   }
   if (!pool.length) return [];
 
-  const scored = pool.map(w => {
+  return pool.map(w => {
     const [a, wa, da, pair] = echo(w);
     const fit = 0.25 * (1 - Math.abs(w.weight - d.weight) / 4);
+    // A contrast only matters when the dish's trait is pronounced: squaring the trait (0-4 -> 0-1)
+    // keeps a mildly buttery dish from being "balanced" by any sharp wine.
+    const t = v => (v / 4) ** 2, x = v => v / 4;
     const balance = [
-      [d.fat * w.acid / 16, "Its acidity cuts through the richness."],
-      [w.kind === "red" || w.kind === "fortified" ? d.fat * w.bitter / 16 : 0, "Its tannin grips the fat."],
-      [d.salt * w.sweet / 16, "A touch of sweetness balances the salt."],
-      [0.7 * d.salt * w.acid / 16, "Bright acidity lifts the salty notes."],
-      [d.piquant * w.sweet / 8, "A little sweetness cools the chilli."],   // the classic fix for heat
+      [t(d.fat) * x(w.acid), "Its acidity cuts through the richness."],
+      [w.kind === "red" || w.kind === "fortified" ? t(d.fat) * x(w.bitter) : 0, "Its tannin grips the fat."],
+      [t(d.salt) * x(w.sweet), "A touch of sweetness balances the salt."],
+      [0.7 * t(d.salt) * x(w.acid), "Bright acidity lifts the salty notes."],
+      [2 * t(d.piquant) * x(w.sweet), "A little sweetness cools the chilli."],   // the classic fix for heat
     ].sort((x, y) => y[0] - x[0]);
     const contrast = balance[0][0] + 0.5 * balance[1][0];
     const echoReason = pair >= 0.4
@@ -141,7 +145,17 @@ export function pairWines(profile, sim = null) {
     return {w, congruent: a + fit, contrast: contrast + fit + 0.2 * a, echoReason,
             contrastReason: balance[0][0] > 0 ? balance[0][1] : echoReason, hasContrast: contrast >= 0.15};
   });
+}
 
+const best = s => Math.max(s.congruent, s.contrast);
+const bestReason = s => s.contrast > s.congruent && s.hasContrast ? s.contrastReason : s.echoReason;
+
+/**
+ * Up to three suggestions for the dish: one that echoes it, one that contrasts with it and one
+ * more, each {style, role, reason}. `sim(a, b)` (optional) is the model's word similarity.
+ */
+export function pairWines(profile, sim = null) {
+  const scored = scoreWines(profile, sim);
   const picks = [];
   const take = (list, role, reason) => {
     if (!list.length) return;
@@ -150,11 +164,77 @@ export function pairWines(profile, sim = null) {
   const left = () => scored.filter(s => !picks.some(p => p.style === s.w));
   take([...scored].sort((x, y) => y.congruent - x.congruent), "Echoes the dish", s => s.echoReason);
   take(left().filter(s => s.hasContrast).sort((x, y) => y.contrast - x.contrast), "Balances the dish", s => s.contrastReason);
-  const best = s => Math.max(s.congruent, s.contrast);
   const rest = left().sort((x, y) => best(y) - best(x));
   // Prefer a different kind of wine (a white after two reds), unless it is clearly worse.
   const other = rest.filter(s => !picks.some(p => p.style.kind === s.w.kind));
-  take(other.length && best(other[0]) >= 0.85 * best(rest[0]) ? other : rest, "Also good",
-    s => s.contrast > s.congruent && s.hasContrast ? s.contrastReason : s.echoReason);
+  take(other.length && best(other[0]) >= 0.85 * best(rest[0]) ? other : rest, "Also good", bestReason);
   return picks;
+}
+
+// ---- A whole menu --------------------------------------------------------------------------
+// One wine per course, poured in the classic order (Brillat-Savarin XII; standard service):
+// sparkling -> white/rosé/dry sherry -> red -> sweet, and lighter before fuller within each.
+// A side shares the main's glass; a palate cleanser gets none; a course that clashes with wine
+// (artichoke, asparagus, a runny egg, a sharp dressing, fierce chilli) or that no style suits
+// gets the course's other drink instead. The same style on neighbouring courses is one bottle.
+// See docs/research/meal-planner-knowledge-base.md and docs/research/papers/.
+
+const POUR = w => w.sweet >= 3 ? 3 : ({sparkling: 0, white: 1, "rosé": 1, fortified: 1, red: 2})[w.kind] ?? 1;
+const CLASHES = {
+  artichoke: "Artichoke makes the next sip taste sweet and flat.",
+  asparagus: "Asparagus makes most wines taste green and bitter.",
+  egg: "Runny egg coats the palate and dulls wine.",
+  vinaigrette: "A sharp dressing makes wine taste flat.",
+};
+
+/**
+ * For each course (as the menu API returns them), one of:
+ *   {kind: "wine", style, reason, sameAs}   sameAs = index of the earlier course poured from the same bottle, or -1
+ *   {kind: "withMain", main}                 a side: drink what goes with the main (course index)
+ *   {kind: "none", reason, drink}            no wine; drink = what to have instead ("" if nothing needed)
+ */
+export function planMenuWines(courses, sim = null) {
+  if (!Array.isArray(courses)) return [];
+  const out = courses.map(() => null), slots = [];
+  courses.forEach((c, i) => {
+    c = c || {};
+    const drink = typeof c.other_drink === "string" ? c.other_drink.trim() : "";
+    const none = (reason, alt = drink) => { out[i] = {kind: "none", reason, drink: alt}; };
+    if (c.role === "side") return void (out[i] = {kind: "withMain", main: courses.findIndex(x => x && x.role === "main")});
+    if (c.role === "palate cleanser") return none("A palate cleanser needs no wine.", "");
+    const d = cleanProfile(c.wine_profile);
+    const clash = (Array.isArray(c.clashes) ? c.clashes : []).find(x => CLASHES[x]);
+    if (clash) return none(CLASHES[clash]);
+    if (d && d.piquant >= 4) return none("This much chilli burns hotter with wine.", drink || "a cold lager");
+    const ranked = scoreWines(c.wine_profile, sim).sort((x, y) => best(y) - best(x)).slice(0, 6);
+    if (!ranked.length) return none("No wine style suits this course.", drink || "sparkling water");
+    slots.push({i, ranked});
+  });
+
+  // Best sequence of choices that keeps the pouring order (dynamic programming over the slots).
+  const step = (a, b) => {                        // score of pouring b after a, or -Infinity
+    if (a.w === b.w) return best(b) + 0.05;       // same bottle carries on
+    if (POUR(b.w) < POUR(a.w)) return -Infinity;
+    return best(b) - (POUR(b.w) === POUR(a.w) ? 0.1 * Math.max(0, a.w.weight - b.w.weight) : 0);
+  };
+  let rows = slots.length ? slots[0].ranked.map((s, j) => ({total: best(s), path: [j]})) : [];
+  for (let k = 1; k < slots.length; k++) {
+    rows = slots[k].ranked.map((s, j) => {
+      let top = {total: -Infinity, path: []};
+      rows.forEach(r => {
+        if (r.total === -Infinity) return;      // no valid order reaches this choice
+        const t = r.total + step(slots[k - 1].ranked[r.path[r.path.length - 1]], s);
+        if (t > top.total) top = {total: t, path: [...r.path, j]};
+      });
+      return top;
+    });
+  }
+  const done = rows.filter(r => r.total > -Infinity).sort((x, y) => y.total - x.total)[0];
+  const path = done ? done.path : slots.map(() => 0);   // no valid order: best for each course
+  slots.forEach(({i, ranked}, k) => {
+    const s = ranked[path[k]];
+    const prev = k > 0 && slots[k - 1].ranked[path[k - 1]].w === s.w ? slots[k - 1].i : -1;
+    out[i] = {kind: "wine", style: s.w, reason: bestReason(s), sameAs: prev};
+  });
+  return out;
 }
