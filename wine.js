@@ -171,12 +171,17 @@ export function pairWines(profile, sim = null) {
   return picks;
 }
 
-// ---- A whole menu --------------------------------------------------------------------------
-// One wine per course, poured in the classic order (Brillat-Savarin XII; standard service):
-// sparkling -> white/rosé/dry sherry -> red -> sweet, and lighter before fuller within each.
-// A side shares the main's glass; a palate cleanser gets none; a course that clashes with wine
-// (artichoke, asparagus, a runny egg, a sharp dressing, fierce chilli) or that no style suits
-// gets the course's other drink instead. The same style on neighbouring courses is one bottle.
+// ---- A whole meal: pours -------------------------------------------------------------------
+// A meal is a sequence of courses; each course is a plate of one or more dishes eaten together,
+// so a drink is matched to the course's plate profile, not to single dishes. Drinks run on their
+// own track beside the courses: a POUR is one drink served over one or more neighbouring
+// courses. Water is always on the table and is not a pour.
+//   - Wines are poured in the classic order (Brillat-Savarin XII; standard service): sparkling ->
+//     white/rosé/dry sherry -> red -> sweet, lighter before fuller within each.
+//   - One bottle may carry two neighbouring courses, never three (Brillat-Savarin XIII: change wines).
+//   - A palate cleanser gets no pour. A course that clashes with wine (artichoke, asparagus, a
+//     runny egg, a sharp dressing), has fierce chilli, or that no style suits, gets the course's
+//     own other drink. With alcohol off for the meal, every course gets its other drink.
 // See docs/research/meal-planner-knowledge-base.md and docs/research/papers/.
 
 const POUR = w => w.sweet >= 3 ? 3 : ({sparkling: 0, white: 1, "rosé": 1, fortified: 1, red: 2})[w.kind] ?? 1;
@@ -188,53 +193,73 @@ const CLASHES = {
 };
 
 /**
- * For each course (as the menu API returns them), one of:
- *   {kind: "wine", style, reason, sameAs}   sameAs = index of the earlier course poured from the same bottle, or -1
- *   {kind: "withMain", main}                 a side: drink what goes with the main (course index)
- *   {kind: "none", reason, drink}            no wine; drink = what to have instead ("" if nothing needed)
+ * The drinks for a meal: {pours, byCourse}.
+ *   pours: in serving order, each {kind, courses, reason} plus
+ *     kind "wine":  style (a WINE_STYLES row)
+ *     kind "other": name (the course's other drink, e.g. "jasmine tea")
+ *     kind "none":  nothing beyond water (a palate cleanser)
+ *   byCourse[i]: index into pours of the pour served with course i.
+ * meal = {courses: [{role, wine_profile, clashes, other_drink}], alcohol}; sim = model similarity.
  */
-export function planMenuWines(courses, sim = null) {
-  if (!Array.isArray(courses)) return [];
-  const out = courses.map(() => null), slots = [];
+export function planPours(meal, sim = null) {
+  const courses = Array.isArray(meal && meal.courses) ? meal.courses : [];
+  const noAlcohol = meal && meal.alcohol === false;
+  const choice = courses.map(() => null), slots = [];
   courses.forEach((c, i) => {
     c = c || {};
-    const drink = typeof c.other_drink === "string" ? c.other_drink.trim() : "";
-    const none = (reason, alt = drink) => { out[i] = {kind: "none", reason, drink: alt}; };
-    if (c.role === "side") return void (out[i] = {kind: "withMain", main: courses.findIndex(x => x && x.role === "main")});
-    if (c.role === "palate cleanser") return none("A palate cleanser needs no wine.", "");
+    const drink = typeof c.other_drink === "string" && c.other_drink.trim() ? c.other_drink.trim() : "";
+    const other = (reason, name = drink || "sparkling water") => { choice[i] = {kind: "other", name, reason}; };
+    if (c.role === "palate cleanser") return void (choice[i] = {kind: "none", reason: "A palate cleanser needs nothing but water."});
+    if (noAlcohol) return other("No alcohol at this meal.");
     const d = cleanProfile(c.wine_profile);
     const clash = (Array.isArray(c.clashes) ? c.clashes : []).find(x => CLASHES[x]);
-    if (clash) return none(CLASHES[clash]);
-    if (d && d.piquant >= 4) return none("This much chilli burns hotter with wine.", drink || "a cold lager");
+    if (clash) return other(CLASHES[clash]);
+    if (d && d.piquant >= 4) return other("This much chilli burns hotter with wine.", drink || "a cold lager");
     const ranked = scoreWines(c.wine_profile, sim).sort((x, y) => best(y) - best(x)).slice(0, 6);
-    if (!ranked.length) return none("No wine style suits this course.", drink || "sparkling water");
+    if (!ranked.length) return other("No wine style suits this course.");
     slots.push({i, ranked});
   });
 
-  // Best sequence of choices that keeps the pouring order (dynamic programming over the slots).
-  const step = (a, b) => {                        // score of pouring b after a, or -Infinity
-    if (a.w === b.w) return best(b) + 0.05;       // same bottle carries on
-    if (POUR(b.w) < POUR(a.w)) return -Infinity;
-    return best(b) - (POUR(b.w) === POUR(a.w) ? 0.1 * Math.max(0, a.w.weight - b.w.weight) : 0);
-  };
-  let rows = slots.length ? slots[0].ranked.map((s, j) => ({total: best(s), path: [j]})) : [];
+  // Best sequence of wines that keeps the pouring order. Dynamic programming over the wine
+  // courses; the state is (choice, how many courses in a row it has been poured), so the
+  // two-course limit per bottle is exact. Neighbouring = next wine course in the meal.
+  const value = s => best(s);
+  let states = new Map();                       // "j:run" -> {total, path}
+  if (slots.length) slots[0].ranked.forEach((s, j) => states.set(`${j}:1`, {total: value(s), path: [j]}));
   for (let k = 1; k < slots.length; k++) {
-    rows = slots[k].ranked.map((s, j) => {
-      let top = {total: -Infinity, path: []};
-      rows.forEach(r => {
-        if (r.total === -Infinity) return;      // no valid order reaches this choice
-        const t = r.total + step(slots[k - 1].ranked[r.path[r.path.length - 1]], s);
-        if (t > top.total) top = {total: t, path: [...r.path, j]};
+    const next = new Map();
+    for (const [key, st] of states) {
+      const [pj, run] = key.split(":").map(Number), a = slots[k - 1].ranked[pj];
+      slots[k].ranked.forEach((b, j) => {
+        let t, r = 1;
+        if (a.w === b.w) {
+          if (run >= 2 || slots[k].i !== slots[k - 1].i + 1) return;   // max two neighbouring courses
+          t = value(b) + 0.03; r = run + 1;                            // a shared bottle: small bonus
+        } else {
+          if (POUR(b.w) < POUR(a.w)) return;
+          t = value(b) - (POUR(b.w) === POUR(a.w) ? 0.1 * Math.max(0, a.w.weight - b.w.weight) : 0);
+        }
+        const total = st.total + t, k2 = `${j}:${r}`;
+        if (!next.has(k2) || next.get(k2).total < total) next.set(k2, {total, path: [...st.path, j]});
       });
-      return top;
-    });
+    }
+    states = next;
   }
-  const done = rows.filter(r => r.total > -Infinity).sort((x, y) => y.total - x.total)[0];
-  const path = done ? done.path : slots.map(() => 0);   // no valid order: best for each course
+  const top = [...states.values()].sort((x, y) => y.total - x.total)[0];
+  const path = top ? top.path : slots.map(() => 0);   // no valid order: the best wine for each course
   slots.forEach(({i, ranked}, k) => {
     const s = ranked[path[k]];
-    const prev = k > 0 && slots[k - 1].ranked[path[k - 1]].w === s.w ? slots[k - 1].i : -1;
-    out[i] = {kind: "wine", style: s.w, reason: bestReason(s), sameAs: prev};
+    choice[i] = {kind: "wine", style: s.w, reason: bestReason(s)};
   });
-  return out;
+
+  // Group neighbouring courses served the same drink into one pour.
+  const pours = [], byCourse = [];
+  const same = (a, b) => a.kind === b.kind && a.kind !== "none" && (a.kind === "wine" ? a.style === b.style : a.name.toLowerCase() === b.name.toLowerCase());
+  choice.forEach((ch, i) => {
+    const last = pours[pours.length - 1];
+    if (last && same(last, ch) && last.courses[last.courses.length - 1] === i - 1) last.courses.push(i);
+    else pours.push({...ch, courses: [i]});
+    byCourse[i] = pours.length - 1;
+  });
+  return {pours, byCourse};
 }

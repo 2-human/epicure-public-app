@@ -81,6 +81,11 @@
   .course{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--panel)}
   .course .crole{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent)}
   .course h4{margin:4px 0 4px;font-size:18px}
+  .course .dish + .dish{border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
+  .course .dish h4 .drole{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;
+    color:var(--muted);vertical-align:2px}
+  .course .dish .cook{margin:0 0 10px}
+  ol.pours{margin:0;padding-left:20px;font-size:14px;line-height:1.7}
   .course p{margin:0 0 10px;color:var(--muted);font-size:14px;line-height:1.5}
   .cwine{font-size:14px;line-height:1.45;border-top:1px dashed var(--line);padding-top:9px}
   .cwine .wgrape{color:var(--muted);font-size:12px}
@@ -90,11 +95,6 @@
     padding:6px 12px;border-radius:16px;font-size:13px;cursor:pointer}
   .course .cook:hover{background:var(--accent-soft);border-color:var(--accent)}
   .course .cook:disabled{opacity:.5;cursor:default}
-  .modes{display:flex;gap:6px;padding:10px 14px 0}
-  .modes button{flex:1;background:var(--chip);border:1px solid var(--line);color:var(--ink);
-    border-radius:8px;padding:6px 0;font-size:13px;cursor:pointer}
-  .modes button.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-  .side.collapsed .modes{display:none}
   .pairing{margin-top:30px;background:var(--accent-soft);border-radius:12px;
     padding:16px 18px;font-size:14px;line-height:1.5}
   .pairing h4{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent)}
@@ -113,6 +113,11 @@
   .msg.user{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
   .msg.bot{align-self:flex-start;background:var(--chip);border-bottom-left-radius:4px}
   .msg.err{align-self:stretch;background:#fdecea;color:#9b2c20;border:1px solid #f5c6c0}
+  .answers{display:flex;flex-wrap:wrap;gap:6px;align-self:flex-start}
+  .answers button{background:var(--chip);border:1px solid var(--accent);color:var(--accent);border-radius:999px;
+    padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
+  .answers button:first-child{background:var(--accent);color:#fff}
+  .answers button:disabled{opacity:.45;cursor:default}
   .typing{align-self:flex-start;color:var(--muted);font-size:13px;font-style:italic}
   .composer{border-top:1px solid var(--line);padding:14px;display:flex;gap:8px}
   .composer textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;
@@ -159,8 +164,8 @@
     <div class="brandbar"><h1>Epicure</h1><span>recipes powered by ingredient co-occurrence</span></div>
     <div class="empty" id="empty">
       <h2>What shall we cook?</h2>
-      <p>Describe a dish, ingredients, or a craving in the chat on the right, or switch to
-         Menu for a whole meal with a wine for each course.
+      <p>Describe a dish, ingredients or a craving in the chat, or ask for a whole meal and get
+         a drink for each course.
          The epicure-cooc model picks the pairings; Claude writes the recipe.</p>
       <p class="credit">Pairing model: <a href="https://huggingface.co/Kaikaku/epicure-cooc">epicure-cooc</a>
          by Radzikowski and Chen, KAIKAKU.AI (<a href="model/LICENSE">CC BY 4.0</a>), running in your browser.</p>
@@ -169,7 +174,7 @@
         <button>spicy tofu, korean style</button>
         <button>quick vegetarian pasta with mushrooms</button>
         <button>a mexican dinner using corn</button>
-        <button data-mode="menu">a spring dinner party menu for six</button>
+        <button>a spring dinner party menu for six</button>
       </div>
     </div>
     <div class="recipe" id="recipe" style="display:none"></div>
@@ -177,13 +182,10 @@
 
   <aside class="side" id="side">
     <div class="handle" id="handle" aria-label="Toggle chat" role="button"></div>
-    <header>Recipe chat<small>Ask for a dish or tell me what's in your fridge and pantry, then refine it ("spicier", "swap beef for lamb")</small></header>
+    <header>Recipe chat<small>Ask for a dish or a whole meal, or tell me what's in your fridge, then refine it ("spicier", "swap the dessert")</small></header>
     <div class="log" id="log"></div>
-    <div class="modes" id="modes" role="group" aria-label="What to plan">
-      <button data-mode="dish" class="on">Dish</button><button data-mode="menu">Menu</button>
-    </div>
     <div class="composer">
-      <textarea id="input" placeholder="Describe a dish or a change..."></textarea>
+      <textarea id="input" placeholder="A dish, a meal, or a change..."></textarea>
       <button id="send">Send</button>
     </div>
   </aside>
@@ -193,7 +195,7 @@
 // wine.js changes, so a fresh page never runs with an old copy of any of them.
 import { loadRecipeModel } from "./epicure.js?v=5";
 import { tableHTML } from "./trn.js?v=4";
-import { pairWines, planMenuWines } from "./wine.js?v=2";
+import { pairWines, planPours } from "./wine.js?v=3";
 
 // The page is static (GitHub Pages); only the recipe writing needs the server, which holds the
 // key and the limits. Local runs talk to the local server (api/app.py on port 5050).
@@ -203,21 +205,22 @@ const modelReady = loadRecipeModel(new URL("model/", location.href));
 
 const $ = s => document.querySelector(s);
 const log = $("#log"), input = $("#input"), sendBtn = $("#send");
-// Two modes: "dish" writes and refines one recipe; "menu" plans and refines a whole meal. Each
-// keeps its own chat history. A course opened from the menu becomes the current recipe (dish
-// mode), so the chat can refine it; "Back to the menu" returns.
-let mode = "dish";
-const chats = {dish: [], menu: []};           // {role, content}
-let currentRecipe = null, currentMenu = null, menuBrief = null, menuPlan = [];
-let courseRecipes = [];                       // recipes written for the current menu's courses
-let openCourse = null;                        // index of the course whose recipe is shown
+// One chat. The API's router reads each message and writes a recipe, plans a menu, opens a dish of
+// the menu, or asks one short question (with tap answers) when it can't tell. A meal is courses,
+// each a plate of one or more dishes; drinks are pours beside the courses (wine.js planPours).
+// A dish opened from the menu becomes the current recipe, so the chat can refine it; "Back to the
+// menu" returns. view says which one is on screen, so "make it lighter" edits the right thing.
+const chat = [];                              // {role, content, ask?}
+let view = null;                              // "recipe" | "menu" | null
+let currentRecipe = null, currentMenu = null, menuBrief = null;
+let drinks = {pours: [], byCourse: []};       // the current menu's pours
+const dishRecipes = new Map();                // dish title -> {recipe, brief}; survives menu edits
+let openDish = null;                          // {ci, di} of the dish whose recipe is shown
 
-function setMode(m){
-  mode = m;
-  document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
-  input.placeholder = m === "menu" ? "Describe a meal, or a change to the menu..." : "Describe a dish or a change...";
-}
-$("#modes").addEventListener("click", e => { if (e.target.dataset.mode) { setMode(e.target.dataset.mode); input.focus(); } });
+// Menus from an older API had flat courses ({title, description, ...}); treat each as one dish.
+const normaliseMenu = m => ({...m, courses: (m.courses || []).map(c => Array.isArray(c.dishes) ? c
+  : {...c, dishes: [{role: "centre", title: c.title, description: c.description, main_ingredients: c.main_ingredients}]})});
+
 
 // Mobile bottom-sheet behaviour: chat fills the screen until a recipe
 // exists, then collapses to an input bar so the recipe is readable.
@@ -242,18 +245,17 @@ const chipsFor = brief => (brief && brief.candidates||[]).slice(0,8).map(c =>
 const WINE_NOTE = `Picked by rule from each dish's weight, sweetness, acidity, salt, chilli and fat
   (after Schuring's RoboSomm rules, as used by WineGraph).`;
 
-// One course's drink, as planMenuWines decided it.
-function wineLine(p, courses){
+// The drink served with course i, from the pours.
+const courseName = i => currentMenu.courses[i].role;
+function drinkLine(i){
+  const p = drinks.pours[drinks.byCourse[i]];
   if (!p) return "";
-  if (p.kind === "withMain") {
-    const m = menuPlan[p.main];
-    const what = !m ? "" : m.kind === "wine" ? `the ${esc(m.style.name)}` : m.drink ? esc(m.drink) : "";
-    return `<div class="cwine nowine">Served with the main: ${what ? `drink ${what} with it too.` : "no separate drink."}</div>`;
-  }
-  if (p.kind === "none") return `<div class="cwine nowine">No wine. ${esc(p.reason)}${p.drink ? ` Try ${esc(p.drink)}.` : ""}</div>`;
-  const same = p.sameAs >= 0 ? `<span class="same">Same bottle as the ${esc(courses[p.sameAs].role)}.</span>` : "";
+  const shared = p.courses.length > 1
+    ? `<span class="same">${p.kind === "wine" ? "One bottle" : "The same"} for the ${p.courses.map(courseName).join(" and ")}.</span>` : "";
+  if (p.kind === "none") return `<div class="cwine nowine">Water only. ${esc(p.reason)}</div>`;
+  if (p.kind === "other") return `<div class="cwine nowine"><b>${esc(p.name)}</b> &middot; ${esc(p.reason)}${shared}</div>`;
   return `<div class="cwine"><b>${esc(p.style.name)}</b> <span class="wgrape">${esc(p.style.grapes)}</span>
-    &middot; ${esc(p.reason)}${same}</div>`;
+    &middot; ${esc(p.reason)}${shared}</div>`;
 }
 
 function showPane(html){
@@ -264,7 +266,8 @@ function showPane(html){
 }
 
 function renderRecipe(r, brief, model){
-  const fromMenu = openCourse !== null && currentMenu;
+  view = "recipe";
+  const fromMenu = openDish !== null && currentMenu;
   const ing = (r.ingredients||[]).map(i =>
     `<li><span>${esc(i.item??i)}</span><span class="q">${esc(i.quantity)}</span></li>`).join("");
   const steps = (r.steps||[]).map(s => `<li>${esc(s && s.text != null ? s.text : s)}</li>`).join("");
@@ -290,9 +293,9 @@ function renderRecipe(r, brief, model){
         Layout after Michael Chu's <a href="https://www.cookingforengineers.com/">Cooking for Engineers</a> tables.</p>
     </section>` : ""}${fromMenu ? `
     <section class="wine">
-      <h3>Wine for this course</h3>
-      ${wineLine(menuPlan[openCourse], currentMenu.courses)}
-      <p class="tablenote">Chosen for the whole menu, in pouring order. ${WINE_NOTE}</p>
+      <h3>To drink with the ${esc(courseName(openDish.ci))}</h3>
+      ${drinkLine(openDish.ci)}
+      <p class="tablenote">Chosen for the whole plate of this course and the whole meal, in pouring order. ${WINE_NOTE}</p>
     </section>` : wines ? `
     <section class="wine">
       <h3>Wine</h3>
@@ -308,68 +311,87 @@ function renderRecipe(r, brief, model){
   const wrap = el.querySelector(".tablewrap");
   if (wrap) wrap.onscroll = () => wrap.classList.toggle("scrolled", wrap.scrollLeft > 0);
   const back = el.querySelector("#back");
-  if (back) back.onclick = e => { e.preventDefault(); openCourse = null; currentRecipe = null; setMode("menu"); renderMenu(); };
+  if (back) back.onclick = e => { e.preventDefault(); openDish = null; currentRecipe = null; renderMenu(); };
 }
 
 function renderMenu(){
-  const m = currentMenu, courses = m.courses || [];
-  const cards = courses.map((c, i) => `
+  view = "menu";
+  const m = currentMenu, courses = m.courses;
+  const cards = courses.map((c, ci) => `
     <article class="course">
       <div class="crole">${esc(c.role)}</div>
-      <h4>${esc(c.title)}</h4>
-      <p>${esc(c.description)}</p>
-      ${wineLine(menuPlan[i], courses)}
-      <button class="cook" data-i="${i}">${courseRecipes[i] ? "Open the recipe" : "Write the recipe"}</button>
+      ${c.dishes.map((d, di) => `
+      <div class="dish">
+        <h4>${d.role && d.role !== "centre" ? `<span class="drole">${esc(d.role)}</span> ` : ""}${esc(d.title)}</h4>
+        <p>${esc(d.description)}</p>
+        <button class="cook" data-ci="${ci}" data-di="${di}">${dishRecipes.has(d.title) ? "Open the recipe" : "Write the recipe"}</button>
+      </div>`).join("")}
+      ${drinkLine(ci)}
     </article>`).join("");
+  const pours = drinks.pours.map(p => `<li><b>${esc(p.kind === "wine" ? p.style.name : p.kind === "other" ? p.name : "Water only")}</b>
+    <span class="wgrape">&middot; ${p.courses.map(courseName).map(esc).join(" and ")}</span></li>`).join("");
   const el = showPane(`
     <h2>${esc(m.title||"Menu")}</h2>
     <p class="desc">${esc(m.description)}</p>
-    <div class="meta"><span>Serves <b>${esc(m.servings??"-")}</b></span><span>Courses <b>${courses.length}</b></span></div>
+    <div class="meta"><span>Serves <b>${esc(m.servings??"-")}</b></span><span>Courses <b>${courses.length}</b></span>
+      <span>Dishes <b>${courses.reduce((n, c) => n + c.dishes.length, 0)}</b></span></div>
     <div class="courses">${cards}</div>
-    <p class="tablenote">${WINE_NOTE} Wines are poured light to full and dry to sweet.</p>
+    <section class="wine">
+      <h3>Drinks, in order</h3>
+      <ol class="pours">${pours}</ol>
+      <p class="tablenote">Water is always on the table. ${WINE_NOTE} Each drink suits the whole plate of its course;
+        wines go light to full and dry to sweet, one bottle for at most two courses.</p>
+    </section>
     <div class="pairing">
       <h4>How the courses balance</h4>
       <div>${esc(m.menu_notes)}</div>
     </div>`);
   // No ingredient-pairing chips here: epicure-cooc scores ingredients, not whole dishes, so they
-  // say nothing about how the courses go together. Each course's recipe shows its own.
-  el.querySelectorAll(".cook").forEach(b => b.onclick = () => cookCourse(Number(b.dataset.i), b));
+  // say nothing about how the courses go together. Each dish's recipe shows its own.
+  el.querySelectorAll(".cook").forEach(b => b.onclick = () => cookDish(Number(b.dataset.ci), Number(b.dataset.di), b));
 }
 
 // Ask the API (and wait); returns the parsed body, or null after showing the error in the chat.
-async function ask(path, body, label){
+async function ask(path, body, label, later){
   const typing = document.createElement("div");
   typing.className = "typing"; typing.textContent = label;
   log.appendChild(typing); log.scrollTop = log.scrollHeight;
+  const t = later && setTimeout(() => { typing.textContent = later; }, 1800);
   try{
     const res = await fetch(API + path, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
     const data = await res.json().catch(() => ({}));
-    typing.remove();
+    clearTimeout(t); typing.remove();
     if(!res.ok || data.error){ addMsg("err", data.error || "Something went wrong."); setSheet(false); return null; }
     return data;
   }catch(e){
-    typing.remove(); addMsg("err", "Something went wrong: "+e.message); setSheet(false); return null;
+    clearTimeout(t); typing.remove(); addMsg("err", "Something went wrong: "+e.message); setSheet(false); return null;
   }
 }
 
-async function cookCourse(i, btn){
-  if (courseRecipes[i]) { openCourse = i; currentRecipe = courseRecipes[i].recipe; setMode("dish");
-    return renderRecipe(currentRecipe, courseRecipes[i].brief, await modelReady); }
-  const c = currentMenu.courses[i];
-  const others = currentMenu.courses.filter((_, k) => k !== i).map(x => `${x.role}: ${x.title}`).join("; ");
-  const text = `Write the full recipe for the ${c.role} of my menu "${currentMenu.title}": ${c.title}. `
-    + `${c.description || ""} Serves ${currentMenu.servings || 4}. The other courses: ${others}.`;
-  if (btn) btn.disabled = true; setBusy(true);
-  addMsg("user", `Recipe for the ${c.role}: ${c.title}`);
+async function cookDish(ci, di, btn, asked){
+  const c = currentMenu.courses[ci], d = c.dishes[di];
   const model = await modelReady;
-  const brief = model.briefFor(`${c.title} ${(c.main_ingredients||[]).join(" ")} ${(menuBrief && menuBrief.cuisine) || ""}`, null);
+  if (dishRecipes.has(d.title)) {
+    openDish = {ci, di}; currentRecipe = dishRecipes.get(d.title).recipe; setSheet(true);
+    return renderRecipe(currentRecipe, dishRecipes.get(d.title).brief, model);
+  }
+  const plate = c.dishes.filter((_, k) => k !== di).map(x => x.title).join("; ");
+  const others = currentMenu.courses.filter((_, k) => k !== ci)
+    .map(x => `${x.role}: ${x.dishes.map(y => y.title).join(" with ")}`).join("; ");
+  const text = `Write the full recipe for one dish of my menu "${currentMenu.title}": ${d.title}`
+    + ` (the ${d.role === "centre" ? "" : d.role + " in the "}${c.role} course). ${d.description || ""}`
+    + ` Serves ${currentMenu.servings || 4}.${plate ? ` Served on the same plate: ${plate}.` : ""}`
+    + ` The other courses: ${others}.`;
+  if (btn) btn.disabled = true; setBusy(true);
+  if (!asked) { addMsg("user", `Recipe: ${d.title}`); chat.push({role:"user", content:`The recipe for ${d.title}, please.`}); }
+  const brief = model.briefFor(`${d.title} ${(d.main_ingredients||[]).join(" ")} ${(menuBrief && menuBrief.cuisine) || ""}`, null);
   const msgs = [{role:"user", content:text.slice(0, 1900)}];
   const data = await ask("/api/generate", {messages: msgs, current_recipe: null, brief}, "writing the recipe...");
   if (data) {
-    courseRecipes[i] = {recipe: data.recipe, brief: data.brief || brief};
-    openCourse = i; currentRecipe = data.recipe; setMode("dish");
-    chats.dish = [...msgs, {role:"assistant", content: data.assistant_message || "Done."}];
-    renderRecipe(currentRecipe, courseRecipes[i].brief, model);
+    dishRecipes.set(d.title, {recipe: data.recipe, brief: data.brief || brief});
+    openDish = {ci, di}; currentRecipe = data.recipe;
+    chat.push({role:"assistant", content: data.assistant_message || "Done."});
+    renderRecipe(currentRecipe, data.brief || brief, model);
     addMsg("bot", data.assistant_message || "Done."); setSheet(true);
   } else if (btn) btn.disabled = false;
   setBusy(false);
@@ -379,37 +401,41 @@ async function send(text){
   text = (text||input.value).trim();
   if(!text) return;
   input.value = ""; setBusy(true);
+  log.querySelectorAll(".answers button").forEach(b => b.disabled = true);   // a typed reply answers too
   addMsg("user", text);
-  const history = chats[mode];
-  history.push({role:"user", content:text});
+  chat.push({role:"user", content:text});
   const model = await modelReady.catch(e => { addMsg("err", "The pairing model didn't load: " + e.message); return null; });
   if (!model) return setBusy(false);
-  if (mode === "menu") {
-    const brief = model.briefFor(text, null);
-    const data = await ask("/api/menu", {messages: history, current_menu: currentMenu, brief}, "planning the menu...");
-    if (data) {
-      // Keep recipes already written for courses the change left alone (same role and title).
-      const kept = (data.menu.courses || []).map(c => {
-        const k = (currentMenu && currentMenu.courses || []).findIndex(o => o.role === c.role && o.title === c.title);
-        return k >= 0 ? courseRecipes[k] : undefined;
-      });
-      currentMenu = data.menu; menuBrief = data.brief || brief; courseRecipes = kept; openCourse = null;
-      menuPlan = planMenuWines(currentMenu.courses, model.sim);
-      renderMenu();
-      const reply = data.assistant_message || "Done."; addMsg("bot", reply);
-      history.push({role:"assistant", content:reply}); setSheet(true);
-    }
-  } else {
-    const brief = model.briefFor(text, currentRecipe);
-    const data = await ask("/api/generate", {messages: history, current_recipe: currentRecipe, brief}, "cooking...");
-    if (data) {
-      currentRecipe = data.recipe;
-      if (openCourse !== null) courseRecipes[openCourse] = {recipe: data.recipe, brief: data.brief || brief};
-      renderRecipe(data.recipe, data.brief || brief, model);
-      const reply = data.assistant_message || "Done."; addMsg("bot", reply);
-      history.push({role:"assistant", content:reply}); setSheet(true);
-    }
-  }
+  const brief = model.briefFor(text, view === "recipe" ? currentRecipe : null);
+  const data = await ask("/api/chat", {messages: chat.slice(-40), current_recipe: currentRecipe,
+    current_menu: currentMenu, view, brief}, "thinking...", "cooking...");
+  const route = data && data.route;
+  if (route && route.action === "ask") {
+    addMsg("bot", route.question);
+    chat.push({role:"assistant", content:route.question, ask:true});
+    const row = document.createElement("div"); row.className = "answers";
+    row.innerHTML = route.answers.map(a => `<button>${esc(a)}</button>`).join("");
+    row.onclick = e => { if (e.target.tagName === "BUTTON" && !e.target.disabled) send(e.target.textContent); };
+    log.appendChild(row); log.scrollTop = log.scrollHeight;
+    setSheet(false);
+  } else if (route && route.action === "open_dish") {
+    setBusy(false);
+    return cookDish(route.course, route.dish, null, true);
+  } else if (data && data.menu) {
+    // Recipes already written stay with their dish title, so unchanged dishes keep them.
+    currentMenu = normaliseMenu(data.menu); menuBrief = data.brief || brief; openDish = null; currentRecipe = null;
+    drinks = planPours(currentMenu, model.sim);
+    renderMenu();
+    const reply = data.assistant_message || "Done."; addMsg("bot", reply);
+    chat.push({role:"assistant", content:reply}); setSheet(true);
+  } else if (data && data.recipe) {
+    if (!route.edit) openDish = null;            // a new dish stands on its own, outside the menu
+    currentRecipe = data.recipe;
+    if (openDish !== null) dishRecipes.set(currentMenu.courses[openDish.ci].dishes[openDish.di].title, {recipe: data.recipe, brief: data.brief || brief});
+    renderRecipe(data.recipe, data.brief || brief, model);
+    const reply = data.assistant_message || "Done."; addMsg("bot", reply);
+    chat.push({role:"assistant", content:reply}); setSheet(true);
+  } else chat.pop();                             // failed: drop the turn so a retry isn't doubled
   setBusy(false);
 }
 
@@ -420,7 +446,7 @@ input.addEventListener("keydown", e => {
   if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); }
 });
 $("#examples").addEventListener("click", e => {
-  if(e.target.tagName === "BUTTON") { setMode(e.target.dataset.mode || "dish"); send(e.target.textContent); }
+  if(e.target.tagName === "BUTTON") send(e.target.textContent);
 });
 input.focus();
 </script>
