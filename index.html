@@ -187,8 +187,8 @@
     <div class="brandbar"><h1>Epicure</h1><span>recipes powered by ingredient co-occurrence</span></div>
     <div class="empty" id="empty">
       <h2>What shall we cook?</h2>
-      <p>Describe a dish, ingredients or a craving in the chat, or ask for a whole meal and get
-         a drink for each course.
+      <p>Describe a dish, ingredients or a craving in the chat<span data-feature="meals">, or ask for a whole meal<span
+         data-feature="wine"> and get a drink for each course</span></span>.
          The epicure-cooc model picks the pairings; Claude writes the recipe.</p>
       <p class="credit">Pairing model: <a href="https://huggingface.co/Kaikaku/epicure-cooc">epicure-cooc</a>
          by Radzikowski and Chen, KAIKAKU.AI (<a href="model/LICENSE">CC BY 4.0</a>), running in your browser.</p>
@@ -197,7 +197,7 @@
         <button>spicy tofu, korean style</button>
         <button>quick vegetarian pasta with mushrooms</button>
         <button>a mexican dinner using corn</button>
-        <button>a spring dinner party menu for six</button>
+        <button data-feature="meals">a spring dinner party menu for six</button>
       </div>
     </div>
     <div class="recipe" id="recipe" style="display:none"></div>
@@ -205,7 +205,7 @@
 
   <aside class="side" id="side">
     <div class="handle" id="handle" aria-label="Toggle chat" role="button"></div>
-    <header>Recipe chat<small>Ask for a dish or a whole meal, or tell me what's in your fridge, then refine it ("spicier", "swap the dessert")</small></header>
+    <header>Recipe chat<small>Ask for a dish<span data-feature="meals"> or a whole meal</span>, or tell me what's in your fridge, then refine it ("spicier", "swap the dessert")</small></header>
     <div class="log" id="log"></div>
     <div class="composer">
       <textarea id="input" placeholder="A dish, a meal, or a change..."></textarea>
@@ -227,6 +227,15 @@ import { ensureIds, dishIndex, whenLabel, timelineRows, shoppingList, sharedComp
 const API = ["localhost", "127.0.0.1"].includes(location.hostname)
   ? "http://127.0.0.1:5050" : "https://recipe-generator-522320775912.europe-west1.run.app";
 const modelReady = loadRecipeModel(new URL("model/", location.href));
+// The admin's switches (SPEC "Admin panel and feature switches"): Meals and Wine pairing. The API
+// enforces them; the page only hides what would be refused. Both on until the API says otherwise.
+let features = {meals: true, wine: true};
+fetch(API + "/api/config").then(r => r.ok ? r.json() : null).then(f => {
+  if (!f) return;
+  features = {meals: f.meals !== false, wine: f.wine !== false};
+  document.querySelectorAll("[data-feature]").forEach(e => e.hidden = !features[e.dataset.feature]);
+  if (view === "menu") renderMenu();
+}).catch(() => {});
 
 const $ = s => document.querySelector(s);
 const log = $("#log"), input = $("#input"), sendBtn = $("#send");
@@ -252,6 +261,7 @@ let menuKg = null, recipeKg = null;
 const reported = new Set();
 // The drinks wine.js chose, stored on the courses or recipe they go with. Fire and forget.
 function reportDrinks(parents, pairings){
+  if (!features.wine) return;
   const key = JSON.stringify(parents);
   if (!pairings.length || parents.some(p => !p.length || p.some(x => !x)) || reported.has(key)) return;
   reported.add(key);
@@ -294,7 +304,7 @@ const WINE_NOTE = `Picked by rule from each dish's weight, sweetness, acidity, s
 // The drink served with course i, from the pours.
 const courseName = i => currentMenu.courses[i].role;
 function drinkLine(i){
-  const p = drinks.pours[drinks.byCourse[i]];
+  const p = features.wine && drinks.pours[drinks.byCourse[i]];
   if (!p) return "";
   const shared = p.courses.length > 1
     ? `<span class="same">${p.kind === "wine" ? "One bottle" : "The same"} for the ${p.courses.map(courseName).join(" and ")}.</span>` : "";
@@ -320,7 +330,7 @@ function renderRecipe(r, brief, model){
   const steps = (r.steps||[]).map(s => `<li>${esc(s && s.text != null ? s.text : s)}</li>`).join("");
   const table = tableHTML(r.ingredients, r.steps);   // null when the steps aren't a clean tree
   // From a menu, the course keeps the wine chosen for the whole meal; on its own, pick for the dish.
-  const picked = fromMenu ? [] : pairWines(r.wine_profile, model && model.sim);
+  const picked = fromMenu || !features.wine ? [] : pairWines(r.wine_profile, model && model.sim);
   if (picked.length && recipeKg && recipeKg.recipe)
     reportDrinks(picked.map(() => [recipeKg.recipe]), picked.map(p => ({kind: "wine", name: p.style.name,
       role: String(p.role || "").slice(0, 300), reason: String(p.reason || "").slice(0, 300)})));
@@ -342,7 +352,7 @@ function renderRecipe(r, brief, model){
       <div class="tablewrap">${table}</div>
       <p class="tablenote">Read left to right: each step joins the rows it spans.
         Layout after Michael Chu's <a href="https://www.cookingforengineers.com/">Cooking for Engineers</a> tables.</p>
-    </section>` : ""}${fromMenu ? `
+    </section>` : ""}${fromMenu && features.wine ? `
     <section class="wine">
       <h3>To drink with the ${esc(courseName(openDish.ci))}</h3>
       ${drinkLine(openDish.ci)}
@@ -386,15 +396,15 @@ function renderMenu(){
     <p class="desc">${esc(m.description)}</p>
     <div class="meta"><span>Serves <b>${esc(m.servings??"-")}</b></span><span>Courses <b>${courses.length}</b></span>
       <span>Dishes <b>${courses.reduce((n, c) => n + c.dishes.length, 0)}</b></span></div>
-    ${meal ? `<div class="mealbar" id="mealbar">${mealBarHTML()}</div>` : `<p><button class="cookall" id="cookall">Cook this meal</button>
-      <span class="cooknote">Every recipe at once, from one prep plan, with a shopping list.</span></p>`}
+    ${meal ? `<div class="mealbar" id="mealbar">${mealBarHTML()}</div>` : features.meals ? `<p><button class="cookall" id="cookall">Cook this meal</button>
+      <span class="cooknote">Every recipe at once, from one prep plan, with a shopping list.</span></p>` : ""}
     <div class="courses">${cards}</div>
-    <section class="wine">
+    ${features.wine ? `<section class="wine">
       <h3>Drinks, in order</h3>
       <ol class="pours">${pours}</ol>
       <p class="tablenote">Water is always on the table. ${WINE_NOTE} Each drink suits the whole plate of its course;
         wines go light to full and dry to sweet, one bottle for at most two courses.</p>
-    </section>
+    </section>` : ""}
     <div class="pairing">
       <h4>How the courses balance</h4>
       <div>${esc(m.menu_notes)}</div>
